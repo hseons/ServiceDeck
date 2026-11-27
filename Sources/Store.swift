@@ -120,9 +120,23 @@ final class ServiceStore: ObservableObject {
         let includeSystem = showSystemItems
         DispatchQueue.global(qos: .userInitiated).async {
             let res = Controller.perform(action, on: item)
-            // 给 launchd / brew 一点时间落地，再取一次真实状态作为"操作后验证"
+            // 给 launchd / brew 一点时间落地，再取真实状态作为"操作后验证"。
+            // launchd 的 bootstrap 是异步的：命令返回成功时进程可能还没 fork 出来，
+            // 只扫一次会抓到「未加载」，所以要等状态真正收敛（最多再补 3 轮）。
             Thread.sleep(forTimeInterval: action == .stop || action == .disable ? 0.8 : 1.0)
-            let scan = Discovery.scan(includeSystem: includeSystem)
+            var scan = Discovery.scan(includeSystem: includeSystem)
+            for _ in 0..<3 {
+                let current = scan.items.first { $0.key == item.key && $0.kind == item.kind }
+                let settled: Bool
+                switch action {
+                case .start, .restart: settled = current?.isRunning == true
+                case .stop, .disable, .kill: settled = current?.isRunning != true
+                case .enable: settled = current?.state != .disabled
+                }
+                if settled { break }
+                Thread.sleep(forTimeInterval: 0.7)
+                scan = Discovery.scan(includeSystem: includeSystem)
+            }
             let decorated = Annotator.decorate(scan.items)
             DispatchQueue.main.async {
                 self.items = decorated

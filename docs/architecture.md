@@ -88,6 +88,24 @@ swiftc -load-plugin-library \
 
 **`@main`**。`Sources/main.swift` 里有 `@main struct ServiceDeckApp`，只要模块里存在任何顶层代码（哪怕注释掉的片段残留），就会报 `'main' attribute cannot be used in a module that contains top-level code`。必须加 `-parse-as-library`。
 
+## 行选择不能用 List(selection:)
+
+行里放了启停按钮之后，macOS 的 NSTableView 就不再把这个 row 的点击转成选择——点行没反应，只有方向键能换选中（方向键走键盘焦点，与鼠标 hit-test 无关）。
+
+在 row 上补 `.onTapGesture` 或 `.simultaneousGesture` 都不触发，事件已经被行内的 Button 消费掉了。最后改成 `ScrollView + LazyVStack` 自绘列表：点击用 `.onTapGesture` 显式写 selection，按钮照常工作，右键用 `.contextMenu`。
+
+## 操作后要等状态收敛
+
+`launchctl bootstrap` 是异步的：命令返回 0 时进程可能还没 fork，紧接着扫一次会得到「未加载」，界面上看起来就是点了启动没反应。
+
+`Store.perform` 里加了最多 3 轮、每轮 0.7 秒的重试，直到目标状态符合预期（start/restart → running，stop/disable/kill → 非 running，enable → 非 disabled）才把结果写回界面。
+
+## 上次退出码不是错误
+
+`launchctl list` 的 status 列会保留上一轮的退出码。一个正在运行的守护进程，上次重启退过 1 是很常见的事，把它算成「需要关注」就是纯噪声。
+
+所以 `needsAttention` 只对**未运行**的服务检查 `lastExit`。
+
 ## 管道死锁
 
 第一版扫描要 20.77 秒。原因是 `Shell.run` 这样写：

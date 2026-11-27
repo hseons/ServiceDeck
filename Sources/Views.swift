@@ -109,38 +109,83 @@ struct ServiceListPane: View {
         }
     }
 
+
+    @ViewBuilder
+    private func rowMenu(_ item: ServiceItem) -> some View {
+        if item.isRunning {
+            Button("停止") { store.perform(.stop, on: item) }
+            Button("重启") { store.perform(.restart, on: item) }
+        } else {
+            Button("启动") { store.perform(.start, on: item) }
+        }
+        Divider()
+        if item.state == .disabled {
+            Button("启用") { store.perform(.enable, on: item) }
+        } else if item.kind != .process {
+            Button("禁用") { store.perform(.disable, on: item) }
+        }
+        if item.kind == .process {
+            Button("结束进程") { store.perform(.kill, on: item) }
+        }
+        Divider()
+        Button("复制 launchctl 命令") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(store.shellCommand(for: item), forType: .string)
+        }
+        if let path = item.logPath {
+            Button("在访达中显示日志") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            }
+        }
+    }
+
     var body: some View {
-        List(selection: $store.selectedID) {
-            if store.visibleItems.isEmpty {
-                EmptyStateView()
-                    .listRowSeparator(.hidden)
-            } else {
-                ForEach(groups, id: \.kind) { group in
-                    Section {
-                        ForEach(group.items) { item in
-                            ServiceRow(item: item)
-                                .tag(item.id)
+        // 用 ScrollView + LazyVStack 自绘列表，而不是 List(selection:)。
+        // 原因：行里放了启停按钮之后，macOS 的 NSTableView 不再把点击转成行选择
+        //（表现为点行没反应、只有方向键能换选中），而 selection 是详情面板的唯一入口。
+        ScrollView {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                if store.visibleItems.isEmpty {
+                    EmptyStateView()
+                        .frame(maxWidth: .infinity, minHeight: 300)
+                } else {
+                    ForEach(groups, id: \.kind) { group in
+                        Section {
+                            ForEach(group.items) { item in
+                                ServiceRow(item: item)
+                                    .padding(.horizontal, 8)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(store.selectedID == item.id ? Color.accentColor.opacity(0.15) : Color.clear)
+                                            .padding(.horizontal, 4)
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { store.selectedID = item.id }
+                                    .contextMenu { rowMenu(item) }
+                            }
+                            Divider().opacity(0.35).padding(.top, 2)
+                        } header: {
+                            HStack(spacing: 6) {
+                                Image(systemName: group.kind.symbol)
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.tertiary)
+                                Text(group.kind.title)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text("\(group.items.count)")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 5)
+                            .background(.bar)
                         }
-                    } header: {
-                        HStack(spacing: 6) {
-                            Image(systemName: group.kind.symbol)
-                                .font(.system(size: 9))
-                                .foregroundStyle(.tertiary)
-                            Text(group.kind.title)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text("\(group.items.count)")
-                                .font(.system(size: 10).monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                            Spacer()
-                        }
-                        .padding(.top, 2)
                     }
                 }
             }
+            .padding(.bottom, 8)
         }
-        .listStyle(.inset)
-        .alternatingRowBackgrounds(.disabled)
         .searchable(text: $store.search, placement: .toolbar, prompt: "搜索名称、别名、备注、命令或端口")
         .navigationTitle(store.filter.title)
         .navigationSubtitle("\(store.visibleItems.count) 项 · \(store.runningCount) 运行中")
@@ -293,6 +338,9 @@ struct ServiceRow: View {
         .padding(.vertical, 3)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
+        // macOS 上 List row 里放了 Button 之后，NSTableView 不再把点击转成行选择，
+        // 表现为「点行没反应、只能用方向键」。这里手动补一次选中。
+        .simultaneousGesture(TapGesture().onEnded { store.selectedID = item.id })
     }
 
     @ViewBuilder

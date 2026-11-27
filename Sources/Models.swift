@@ -115,7 +115,11 @@ struct ServiceItem: Identifiable, Hashable {
 
     /// 需要用户看一眼：异常退出、或端口与别的服务冲突
     var needsAttention: Bool {
-        state == .error || (lastExit ?? 0) != 0 || !conflictPorts.isEmpty
+        if state == .error || !conflictPorts.isEmpty { return true }
+        // 运行中的服务不关心上次退出码：launchd 会保留上一轮的退出码，
+        // 一个正在跑的守护进程上次重启退过 1 是常态，报出来就是噪声。
+        if isRunning { return false }
+        return (lastExit ?? 0) != 0
     }
 
     /// 是否能被本应用控制

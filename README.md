@@ -101,7 +101,7 @@ open build/ServiceDeck.app
 ## 自检
 
 ```bash
-./build/selfcheck   # 26 项断言：冲突判定、派生字段、标注持久化、真实扫描一致性
+./build/selfcheck   # 27 项断言：冲突判定、派生字段、标注持久化、真实扫描一致性
 ./build/dump        # 命令行打印扫描结果，不启动 GUI
 ./build/control start <label>   # 命令行执行一次操作并复检
 ```

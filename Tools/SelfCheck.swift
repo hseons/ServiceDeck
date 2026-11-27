@@ -67,6 +67,9 @@ struct SelfCheck {
     check("正常停止 → 不需要关注", !h.needsAttention)
     h.lastExit = 127
     check("上次退出码非 0 → 需要关注", h.needsAttention)
+    var runningOldExit = makeItem(key: "h3", state: .running)
+    runningOldExit.lastExit = 1
+    check("运行中的服务不因上次退出码报关注", !runningOldExit.needsAttention)
     h.lastExit = 0
     check("退出码 0 → 不需要关注", !h.needsAttention)
     h.conflictPorts = [8080]
