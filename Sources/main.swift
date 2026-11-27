@@ -1,0 +1,129 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 应用入口
+
+@main
+struct ServiceDeckApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var store = ServiceStore()
+
+    var body: some Scene {
+        Window("ServiceDeck", id: "main") {
+            MainView()
+                .environmentObject(store)
+                .frame(minWidth: 900, minHeight: 560)
+        }
+        .defaultSize(width: 1020, height: 680)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .toolbar) {
+                Button("刷新") { store.refresh() }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button("显示系统内置服务") { store.showSystemItems.toggle() }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+        }
+
+        MenuBarExtra {
+            MenuBarView()
+                .environmentObject(store)
+        } label: {
+            MenuBarLabel(store: store)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+// MARK: - 菜单栏图标
+
+struct MenuBarLabel: View {
+    @ObservedObject var store: ServiceStore
+
+    var body: some View {
+        HStack(spacing: 3) {
+            // 有异常时把图标换成警告三角，一眼能看到，不用点开面板
+            Image(systemName: store.attentionCount > 0 ? "exclamationmark.triangle.fill" : "server.rack")
+                .font(.system(size: 12, weight: .medium))
+            Text("\(store.runningCount)")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+            if store.attentionCount > 0 {
+                Text("!\(store.attentionCount)")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(Palette.danger)
+            }
+        }
+    }
+}
+
+// MARK: - AppDelegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // 冷启动直接展示主窗口；关窗后由 MainView.onDisappear 退回菜单栏常驻
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            for w in NSApp.windows where w.canBecomeMain {
+                // 系统会记住上次窗口大小；首次或过小时给一个合适的初始尺寸
+                if w.frame.width < 900 || w.frame.height < 560 {
+                    w.setFrame(NSRect(x: 0, y: 0, width: 1180, height: 740), display: true)
+                    w.center()
+                }
+                w.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// 关窗后点 Dock 图标 / 重新激活时，把主窗口找回来
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            for w in sender.windows where w.canBecomeMain {
+                w.makeKeyAndOrderFront(nil)
+            }
+            sender.activate(ignoringOtherApps: true)
+        }
+        return true
+    }
+}
+
+// MARK: - 主视图
+
+struct MainView: View {
+    @EnvironmentObject var store: ServiceStore
+    @State private var showInspector = true
+
+    var body: some View {
+        NavigationSplitView {
+            Sidebar()
+                .navigationSplitViewColumnWidth(min: 190, ideal: 205, max: 280)
+        } detail: {
+            ServiceListPane()
+        }
+        .inspector(isPresented: $showInspector) {
+            DetailPane()
+                .inspectorColumnWidth(min: 290, ideal: 350, max: 520)
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = store.toast {
+                ToastView(result: toast)
+                    .id(toast.target + toast.action.rawValue + toast.message)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.8), value: store.toast?.message)
+            }
+        }
+        .onAppear {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            store.refresh()
+        }
+        .onDisappear {
+            // 关窗后保持 Dock 图标：菜单栏图标可能被系统折叠，Dock 是最后的入口
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+}

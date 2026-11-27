@@ -1,0 +1,795 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 状态点
+
+struct StateDot: View {
+    let state: ServiceState
+    var size: CGFloat = 9
+
+    var body: some View {
+        Circle()
+            .fill(state.tint)
+            .frame(width: size, height: size)
+            .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+            .shadow(color: state == .running ? Palette.running.opacity(0.6) : .clear, radius: 3.5)
+    }
+}
+
+// MARK: - 侧栏
+
+struct Sidebar: View {
+    @EnvironmentObject var store: ServiceStore
+
+    var body: some View {
+        List(selection: $store.filter) {
+            Section("视图") {
+                ForEach(ServiceStore.KindFilter.allCases) { f in
+                    let count = store.count(for: f)
+                    HStack(spacing: 8) {
+                        Image(systemName: f.symbol)
+                            .font(.system(size: 11))
+                            .frame(width: 16)
+                            .foregroundStyle(iconColor(for: f))
+                        Text(f.title)
+                        Spacer()
+                        if count > 0 {
+                            Text("\(count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(f == .attention ? Palette.danger : Color.secondary.opacity(0.6))
+                        }
+                    }
+                    .tag(f)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
+            VStack(alignment: .leading, spacing: 5) {
+                Divider()
+                HStack(spacing: 6) {
+                    StateDot(state: .running, size: 7)
+                    Text("\(store.runningCount) 个运行中")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if store.attentionCount > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(Palette.danger)
+                        Text("\(store.attentionCount) 项需要关注")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let d = store.lastRefresh {
+                    Text("刷新于 " + d.formatted(date: .omitted, time: .standard))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+            .padding(.top, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+        }
+    }
+
+    private func iconColor(for f: ServiceStore.KindFilter) -> Color {
+        switch f {
+        case .all: return Color.secondary.opacity(0.8)
+        case .running: return Palette.running
+        case .attention: return Palette.danger
+        default: return Color.secondary.opacity(0.65)
+        }
+    }
+}
+
+// MARK: - 主列表
+
+struct ServiceListPane: View {
+    @EnvironmentObject var store: ServiceStore
+
+    /// 跨来源的视图（全部 / 运行中 / 需要关注）平铺，来源视图按 kind 分组
+    private var groups: [(kind: ServiceKind, items: [ServiceItem])] {
+        switch store.filter {
+        case .launchAgent, .launchDaemon, .brew, .process:
+            let kind: ServiceKind = store.filter == .launchAgent ? .launchAgent
+                : store.filter == .launchDaemon ? .launchDaemon
+                : store.filter == .brew ? .brew : .process
+            let list = store.visibleItems
+            return list.isEmpty ? [] : [(kind, list)]
+        default:
+            return ServiceKind.allCases.compactMap { k in
+                let list = store.visibleItems.filter { $0.kind == k }
+                return list.isEmpty ? nil : (k, list)
+            }
+        }
+    }
+
+    var body: some View {
+        List(selection: $store.selectedID) {
+            if store.visibleItems.isEmpty {
+                EmptyStateView()
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(groups, id: \.kind) { group in
+                    Section {
+                        ForEach(group.items) { item in
+                            ServiceRow(item: item)
+                                .tag(item.id)
+                        }
+                    } header: {
+                        HStack(spacing: 6) {
+                            Image(systemName: group.kind.symbol)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.tertiary)
+                            Text(group.kind.title)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(group.items.count)")
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+            }
+        }
+        .listStyle(.inset)
+        .alternatingRowBackgrounds(.disabled)
+        .searchable(text: $store.search, placement: .toolbar, prompt: "搜索名称、别名、备注、命令或端口")
+        .navigationTitle(store.filter.title)
+        .navigationSubtitle("\(store.visibleItems.count) 项 · \(store.runningCount) 运行中")
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle(isOn: $store.onlyRunning) {
+                    Image(systemName: store.onlyRunning ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                }
+                .toggleStyle(.button)
+                .help("仅显示运行中")
+
+                Menu {
+                    Picker("排序", selection: $store.sort) {
+                        ForEach(ServiceSort.allCases, id: \.self) { s in
+                            Text(s.title).tag(s)
+                        }
+                    }
+                    Divider()
+                    Toggle("显示系统内置服务", isOn: $store.showSystemItems)
+                    Toggle("自动刷新（5 秒）", isOn: $store.autoRefresh)
+                    Divider()
+                    Button("复制当前列表为 Markdown") {
+                        let md = store.markdownExport()
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(md, forType: .string)
+                        store.showToast(ActionResult(ok: true, message: "已复制 \(store.visibleItems.count) 行 Markdown", action: .start, target: "导出"))
+                    }
+                    Button("打开标注文件") {
+                        NSWorkspace.shared.activateFileViewerSelecting([AnnotationStore.shared.fileURL])
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("排序与显示选项")
+
+                Button {
+                    store.refresh()
+                } label: {
+                    if store.isRefreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(store.isRefreshing)
+                .help("立即刷新")
+            }
+        }
+    }
+}
+
+// MARK: - 行
+
+struct ServiceRow: View {
+    @EnvironmentObject var store: ServiceStore
+    let item: ServiceItem
+    @State private var hover = false
+
+    private var busy: Bool { store.busyIDs.contains(item.id) }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            // 左侧状态条：比小圆点更容易一眼扫到
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(item.state.tint.opacity(item.isRunning ? 0.9 : 0.35))
+                .frame(width: 2.5, height: 26)
+
+            StateDot(state: item.state)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(item.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if item.kind == .brew {
+                        Text("brew")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Palette.warning.opacity(0.18)))
+                            .foregroundStyle(Palette.warning)
+                    }
+                    if !item.conflictPorts.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Palette.danger)
+                            .help("端口冲突：" + item.conflictPorts.map { ":\($0)" }.joined(separator: ", "))
+                    }
+                }
+                HStack(spacing: 5) {
+                    Text(item.kind.title)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    if let sub = item.subLabel {
+                        Text(sub)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.quaternary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else if !item.subtitle.isEmpty {
+                        Text("·").font(.system(size: 9)).foregroundStyle(.quaternary)
+                        Text(item.subtitle)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            if hover || busy {
+                HStack(spacing: 4) {
+                    Button {
+                        store.perform(item.isRunning ? .stop : .start, on: item)
+                    } label: {
+                        Image(systemName: busy ? "hourglass" : (item.isRunning ? "stop.fill" : "play.fill"))
+                    }
+                    .buttonStyle(RowIconStyle(tint: item.isRunning ? Palette.danger : Palette.running))
+                    .disabled(busy || !item.controllable)
+                    .help(item.isRunning ? "停止" : "启动")
+
+                    Menu {
+                        rowMenu
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 22, height: 20)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 22)
+                    .help("更多操作")
+                }
+                .transition(.opacity)
+            } else {
+                Text(item.state.title)
+                    .font(.system(size: 10))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .foregroundStyle(item.state == .running ? Palette.running
+                                     : item.state == .error ? Palette.danger
+                                     : Color.secondary.opacity(0.5))
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+    }
+
+    @ViewBuilder
+    private var rowMenu: some View {
+        Button("启动") { store.perform(.start, on: item) }
+            .disabled(item.isRunning || !item.controllable)
+        Button("停止") { store.perform(.stop, on: item) }
+            .disabled(!item.isRunning || !item.controllable)
+        Button("重启") { store.perform(.restart, on: item) }
+            .disabled(!item.controllable)
+
+        Divider()
+
+        Button("启用（开机自启）") { store.perform(.enable, on: item) }
+            .disabled(item.kind == .process)
+        Button("禁用") { store.perform(.disable, on: item) }
+            .disabled(item.kind == .process)
+
+        Divider()
+
+        Button("查看日志") {
+            store.select(item)
+            store.reloadLog()
+        }
+        Button("在访达中显示日志") {
+            if let p = item.logPath, FileUtil.exists(p) { Controller.revealLog(p) }
+        }
+        .disabled(item.logPath == nil)
+        if let p = item.plistPath {
+            Button("打开 plist") { Controller.openPlist(p) }
+        }
+
+        Divider()
+
+        Button("复制标识") {
+            copy(item.key, message: "已复制标识 \(item.key)")
+        }
+        Button("复制等效命令") {
+            copy(store.shellCommand(for: item), message: "已复制命令")
+        }
+    }
+
+    private func copy(_ text: String, message: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        store.showToast(ActionResult(ok: true, message: message, action: .start, target: item.title))
+    }
+}
+
+// MARK: - 空态
+
+struct EmptyStateView: View {
+    @EnvironmentObject var store: ServiceStore
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: store.filter == .attention ? "checkmark.seal" : "magnifyingglass")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(store.filter == .attention ? Palette.running : Color.secondary.opacity(0.4))
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            if !store.search.isEmpty {
+                Text("没有匹配「\(store.search)」的服务")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            if store.onlyRunning {
+                Text("已开启「仅显示运行中」")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            if store.showSystemItems == false {
+                Text("系统内置服务默认隐藏，可在右上角菜单打开")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(40)
+    }
+
+    private var title: String {
+        if store.filter == .attention && store.search.isEmpty {
+            return "没有异常服务"
+        }
+        if !store.search.isEmpty { return "没有结果" }
+        return "这个视图是空的"
+    }
+}
+
+// MARK: - 详情
+
+struct DetailPane: View {
+    @EnvironmentObject var store: ServiceStore
+    @State private var aliasDraft = ""
+    @State private var noteDraft = ""
+    @State private var editing = false
+
+    var body: some View {
+        Group {
+            if let item = store.selectedItem {
+                content(item)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 22, weight: .light))
+                        .foregroundStyle(.quaternary)
+                    Text("选中一个服务查看详情")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(.background)
+    }
+
+    @ViewBuilder
+    private func content(_ item: ServiceItem) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                header(item)
+                controls(item)
+
+                if !item.conflictPorts.isEmpty {
+                    conflictBanner(item)
+                }
+
+                if !item.ports.isEmpty || !item.configPorts.isEmpty {
+                    ports(item)
+                }
+
+                identity(item)
+                definition(item)
+                annotationEditor(item)
+                logSection(item)
+            }
+            .padding(14)
+        }
+        .task(id: item.key) {
+            aliasDraft = item.alias
+            noteDraft = item.note
+            editing = false
+        }
+    }
+
+    // MARK: 头部
+
+    private func header(_ item: ServiceItem) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            StateDot(state: item.state, size: 10)
+                .padding(.top, 5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(item.state.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(item.isRunning ? Palette.running : item.state.tint)
+                    Text("·").foregroundStyle(.quaternary)
+                    Text(item.kind.title)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                if let sub = item.subLabel {
+                    Text(sub)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func controls(_ item: ServiceItem) -> some View {
+        HStack(spacing: 7) {
+            Button(item.isRunning ? "停止" : "启动") {
+                store.perform(item.isRunning ? .stop : .start, on: item)
+            }
+            .buttonStyle(SoftCapsuleStyle(tint: item.isRunning ? Palette.danger : Palette.running))
+            .disabled(!item.controllable || store.busyIDs.contains(item.id))
+
+            Button("重启") { store.perform(.restart, on: item) }
+                .buttonStyle(SoftCapsuleStyle(tint: Palette.accent))
+                .disabled(!item.controllable || store.busyIDs.contains(item.id))
+
+            if item.kind != .process {
+                Button(item.state == .disabled ? "设开机自启" : "取消自启") {
+                    store.perform(item.state == .disabled ? .enable : .disable, on: item)
+                }
+                .buttonStyle(SoftCapsuleStyle(tint: Palette.warning))
+                .disabled(!item.controllable || store.busyIDs.contains(item.id))
+            }
+
+            if store.busyIDs.contains(item.id) {
+                ProgressView().controlSize(.small)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func conflictBanner(_ item: ServiceItem) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.danger)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("端口冲突")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.danger)
+                Text(conflictDetail(item))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .background {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.danger.opacity(0.10))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Palette.danger.opacity(0.30), lineWidth: 0.8)
+        }
+    }
+
+    private func conflictDetail(_ item: ServiceItem) -> String {
+        var parts: [String] = []
+        for port in item.conflictPorts {
+            let others = store.items.filter { $0.key != item.key && ($0.ports + $0.configPorts).contains(port) }
+            let names = others.map { $0.title }.joined(separator: "、")
+            let mineListening = item.ports.contains(port)
+            let theirListening = others.contains { $0.ports.contains(port) }
+            if mineListening && theirListening {
+                parts.append(":\(port) 同时被多个进程监听（\(names)）")
+            } else if theirListening {
+                parts.append(":\(port) 已被 \(names) 占用，本服务启动会失败")
+            } else {
+                parts.append(":\(port) 与 \(names) 的配置重复")
+            }
+        }
+        return parts.joined(separator: "；")
+    }
+
+    // MARK: 卡片
+
+    private func ports(_ item: ServiceItem) -> some View {
+        CardBox("端口") {
+            VStack(alignment: .leading, spacing: 5) {
+                if !item.ports.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(item.ports, id: \.self) { p in
+                            PortChip(port: p, conflict: item.conflictPorts.contains(p))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if !item.configPorts.isEmpty {
+                    HStack(spacing: 5) {
+                        Text("配置")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                        ForEach(item.configPorts, id: \.self) { p in
+                            PortChip(port: p, conflict: item.conflictPorts.contains(p), dimmed: !item.ports.contains(p))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private func identity(_ item: ServiceItem) -> some View {
+        CardBox("标识") {
+            VStack(alignment: .leading, spacing: 3) {
+                keyValue("Label", item.key)
+                if let pid = item.pid { keyValue("PID", "\(pid)") }
+                if let c = item.lastExit, c != 0 {
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("上次退出码")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 62, alignment: .leading)
+                        Text("\(c)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Palette.danger)
+                    }
+                }
+            }
+        }
+    }
+
+    private func definition(_ item: ServiceItem) -> some View {
+        CardBox("定义") {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.detailProgram)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 9) {
+                    flag("KeepAlive", item.keepAlive)
+                    flag("RunAtLoad", item.runAtLoad)
+                }
+                if let wd = item.workingDirectory { keyValue("工作目录", wd) }
+                if let p = item.plistPath {
+                    Button {
+                        Controller.openPlist(p)
+                    } label: {
+                        Text(p)
+                            .font(.system(size: 10, design: .monospaced))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .buttonStyle(.link)
+                    .help("打开 plist")
+                }
+            }
+        }
+    }
+
+    private func annotationEditor(_ item: ServiceItem) -> some View {
+        CardBox("标注",
+                accessory: AnyView(
+                    Button(editing ? "完成" : "编辑") {
+                        if editing { commit(item) } else { editing = true }
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 10))
+                )) {
+            if editing {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("别名，比如「工作助手守护进程」", text: $aliasDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                        .onSubmit { commit(item) }
+                    TextField("备注：它为什么在跑、依赖什么", text: $noteDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                        .onSubmit { commit(item) }
+                    HStack(spacing: 7) {
+                        Button("保存") { commit(item) }
+                            .buttonStyle(SoftCapsuleStyle(tint: Palette.accent, solid: true))
+                        Button("清空") {
+                            aliasDraft = ""; noteDraft = ""
+                            store.saveAnnotation(Annotation(), for: item)
+                            editing = false
+                        }
+                        .buttonStyle(SoftCapsuleStyle(tint: Color.secondary))
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else if item.alias.isEmpty && !item.hasNote {
+                Text("给这个服务起个别名，下次就不用猜 label 是什么意思了")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    if !item.alias.isEmpty { keyValue("别名", item.alias) }
+                    if item.hasNote {
+                        Text(item.note)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func commit(_ item: ServiceItem) {
+        let a = Annotation(alias: aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                           note: noteDraft)
+        store.saveAnnotation(a, for: item)
+        editing = false
+    }
+
+    private func logSection(_ item: ServiceItem) -> some View {
+        CardBox("日志",
+                accessory: AnyView(
+                    HStack(spacing: 8) {
+                        Toggle(isOn: $store.logFollow) {
+                            Text("跟随")
+                                .font(.system(size: 10))
+                        }
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .help("每 2 秒重新读取")
+                        Button {
+                            store.reloadLog()
+                        } label: {
+                            Image(systemName: "arrow.clockwise").font(.system(size: 10))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("刷新")
+                        if let p = item.logPath {
+                            Button {
+                                Controller.revealLog(p)
+                            } label: {
+                                Image(systemName: "folder").font(.system(size: 10))
+                            }
+                            .buttonStyle(.borderless)
+                            .help("在访达中显示")
+                        }
+                        if store.isLoadingLog { ProgressView().controlSize(.mini) }
+                    }
+                )) {
+            if item.logPath == nil {
+                Text("该服务未配置 StandardOutPath / StandardErrorPath")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            } else if store.logText.isEmpty {
+                Text("（空）")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            } else {
+                Text(store.logText)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.045))
+                    }
+                    .lineLimit(200)
+            }
+        }
+    }
+
+    // MARK: 小组件
+
+    private func keyValue(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(k)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .frame(width: 62, alignment: .leading)
+            Text(v)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func flag(_ name: String, _ on: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 9))
+                .foregroundStyle(on ? Palette.running : Color.secondary.opacity(0.35))
+            Text(name)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Toast
+
+struct ToastView: View {
+    let result: ActionResult
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(result.ok ? Palette.running : Palette.danger)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(result.action.title) · \(result.target)")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                Text(result.message)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.regularMaterial)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .padding(14)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}

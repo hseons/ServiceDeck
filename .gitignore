@@ -1,0 +1,5 @@
+build/
+*.o
+*.dSYM/
+.DS_Store
+Resources/AppIcon.icns

@@ -1,0 +1,121 @@
+# ServiceDeck
+
+macOS 上所有正在跑的服务，一个窗口看全 —— launchd 用户服务、launchd 系统守护、Homebrew services，以及没人托管、但正在占着端口的进程。看到状态，也能直接开关。
+
+![ServiceDeck 主窗口](docs/main-window.png)
+
+## 为什么又写一个
+
+已有的工具都只覆盖一类来源：
+
+| 项目 | Star | 覆盖范围 |
+|---|---|---|
+| [WailBrew](https://github.com/wickenico/WailBrew) | 2.8k | 只有 Homebrew |
+| [LaunchdUI](https://github.com/azu/launchd-ui) | 172 | 只有 launchd |
+| [pylaunchd](https://github.com/glowinthedark/pylaunchd) | 76 | 只有 launchd，命令行 |
+| [ldmanager](https://github.com/roeehrl/ldmanager) | 31 | 只有 launchd |
+
+真实的 Mac 上，服务是混着来的：`~/Library/LaunchAgents` 里一堆自己写的守护、`/Library/LaunchDaemons` 里 root 跑的、`brew services` 管理的，再加一堆根本不在任何配置里、只是被 shell 或某个 app 拉起来的 node / python / Electron 进程。想知道「4318 端口是谁在占」得开三个工具。
+
+ServiceDeck 把这四类塞进一个列表，并且把**端口归到具体服务上**。
+
+## 功能
+
+**四类来源统一**
+
+| 来源 | 说明 | 权限 |
+|---|---|---|
+| 用户服务 | `~/Library/LaunchAgents` + `launchctl list` | 免密 |
+| 系统守护 | `/Library/LaunchAgents` + `/Library/LaunchDaemons` | 需要管理员 |
+| Homebrew | `brew services list` | 免密 |
+| 独立进程 | 正在监听端口、但不归 launchd / brew 管的进程 | 只能结束 |
+
+**端口自动关联**
+
+`lsof` 拿到所有 LISTEN 端口，按进程树归到服务上。plist 里声明的端口（`PORT=8795`、`--port 8089`）单独标成灰色的「配置」——因为它可能根本没起来，也可能被别人占着。
+
+**端口冲突检测**
+
+两个以上服务碰同一个端口时，两边都标红三角。典型场景：A 服务停着但配置了 8795，B 正占着 8795，你点 A 的启动会直接失败——现在能提前看到。
+
+**一键开关**
+
+启动 / 停止 / 重启 / 启用 / 禁用，行内 hover 直接可点。操作后会自动重扫并在界面上复检结果，不是「发完命令就算成功」。
+
+**别名与备注**
+
+`com.mumu.wbjb.guard` 这种 label 光看猜不出干嘛的，起个别名「工作守护」，列表里就显示别名（副行保留原 label）。备注可以写「退出会导致自动化任务掉线」。存在 `~/Library/Application Support/ServiceDeck/annotations.json`，可以直接编辑。
+
+**需要关注**
+
+只列出异常退出（退出码非 0）、状态错误、端口冲突的服务。侧栏有计数角标，菜单栏图标会变成警告三角。
+
+**其它**
+
+- 日志内联查看，可开「跟随」自动刷新
+- 搜索覆盖名称、别名、备注、端口
+- 复制当前列表为 Markdown 表格
+- 菜单栏常驻，图标显示运行中数量
+
+## 安装
+
+需要 macOS 14+、Xcode Command Line Tools（`xcode-select --install`）或完整 Xcode。
+
+```bash
+git clone https://github.com/hseons/ServiceDeck.git
+cd ServiceDeck
+./build.sh          # 产物在 build/ServiceDeck.app
+open build/ServiceDeck.app
+```
+
+装到「应用程序」：
+
+```bash
+./install.sh
+```
+
+`build.sh` 用 `swiftc` 直接编译，不需要 Xcode 工程文件，最后 ad-hoc 签名（`codesign -s -`）。首次打开如果被 Gatekeeper 拦，右键 → 打开，或 `xattr -cr /Applications/ServiceDeck.app`。
+
+## 使用
+
+侧栏六个视图：全部 / 运行中 / 需要关注 / 用户服务 / 系统守护 / Homebrew / 独立进程。
+
+列表行 hover 出三个按钮：启动或停止、重启、更多（启用/禁用/结束进程/复制命令）。右侧详情面板分卡片：端口、标识（label、PID、上次退出码）、定义（命令行、plist 路径、RunAtLoad/KeepAlive）、标注、日志。
+
+独立进程（第四类）只能「结束」——它没有守护配置，杀了不会自己回来，也没法由这个应用拉起。想要托管就给它写个 launchd plist。
+
+## 工作原理
+
+每次扫描约 0.5 秒，5 秒自动刷新一次：
+
+1. `launchctl list` → 已注册的 label、PID、上次退出码
+2. `launchctl print-disabled` → 哪些被禁用
+3. `ps -axo pid,ppid,comm,args` → 全量进程树
+4. `lsof -nP -iTCP -sTCP:LISTEN` → 谁在监听哪些端口
+5. 扫三个 plist 目录补全定义（命令行、日志路径、RunAtLoad），再补两类条目：有注册没 plist 的残留项、有监听没人管的进程
+
+控制走 `launchctl bootstrap / bootout / kickstart / enable / disable`（用户域免密，系统域走一次管理员授权弹窗）和 `brew services start|stop|restart`。
+
+细节和踩过的坑写在 [docs/architecture.md](docs/architecture.md)。
+
+## 自检
+
+```bash
+./build/selfcheck   # 26 项断言：冲突判定、派生字段、标注持久化、真实扫描一致性
+./build/dump        # 命令行打印扫描结果，不启动 GUI
+./build/control start <label>   # 命令行执行一次操作并复检
+```
+
+`selfcheck` 退出码 0 表示全通过。它会临时写一条测试标注，跑完还原你的 `annotations.json`。
+
+## 已知限制
+
+- 只能看到 **TCP LISTEN** 的端口，UDP 和纯 unix socket 不显示
+- 系统守护的启停需要管理员密码（`osascript` 提权弹窗）
+- 独立进程无法被拉起，只能结束
+- 不解析 `ProgramArguments` 里的变量展开，配置端口靠正则匹配 `-p/--port/PORT=` 这类写法，自定义格式会漏
+- 未做代码签名公证（ad-hoc 签名），分发靠源码构建
+
+## License
+
+MIT
