@@ -206,6 +206,10 @@ struct ServiceListPane: View {
                     Divider()
                     Toggle("显示系统内置服务", isOn: $store.showSystemItems)
                     Toggle("自动刷新（5 秒）", isOn: $store.autoRefresh)
+                    Toggle("开机自启", isOn: Binding(
+                        get: { store.launchAtLogin },
+                        set: { store.setLaunchAtLogin($0) }
+                    ))
                     Divider()
                     Button("复制当前列表为 Markdown") {
                         let md = store.markdownExport()
@@ -825,7 +829,7 @@ struct ToastView: View {
             Image(systemName: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(result.ok ? Palette.running : Palette.danger)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(result.action.title) · \(result.target)")
+                Text(result.title ?? "\(result.action.title) · \(result.target)")
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                 Text(result.message)

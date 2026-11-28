@@ -1,6 +1,13 @@
 # Changelog
 
-## 未发布
+## 1.1.0 — 2026-11-28
+
+**新功能**
+
+- 开机自启：菜单栏面板底部与主窗口工具栏均可开关，写入用户级 LaunchAgent；开机时静默启动，只驻留菜单栏，点菜单栏图标才打开界面
+- `build/loginitem` 命令行工具（`status` / `enable` / `disable` / `print`），不打开界面也能操作和检查
+- `install.sh --login-item`：安装到 /Applications 时顺便开启
+- app 位置变化后自动同步 LaunchAgent 里的路径，避免自启指向一个不存在的 app
 
 **修复**
 

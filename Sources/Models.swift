@@ -198,4 +198,6 @@ struct ActionResult {
     var message: String
     var action: ServiceAction
     var target: String
+    /// 覆盖 toast 标题（默认是「动作 · 目标」）；用于不属于某个服务的操作
+    var title: String? = nil
 }

@@ -117,9 +117,19 @@ struct SelfCheck {
     }
     check("测试数据已清理", store.all()[testKey] == nil)
 
-    // MARK: - 4. 真实扫描
+    // MARK: - 4. 开机自启配置
+    print("\n[4] 开机自启配置")
+    let xml = LoginItem.plist(for: "/Applications/ServiceDeck.app")
+    check("含固定 Label", xml.contains("<string>io.github.hseons.servicedeck</string>"))
+    check("指向 app 路径", xml.contains("<string>/Applications/ServiceDeck.app</string>"))
+    check("带 --silent，开机时不弹主窗口", xml.contains("<string>--silent</string>"))
+    check("RunAtLoad 为真", xml.contains("<key>RunAtLoad</key>") && xml.contains("<true/>"))
+    check("只在图形会话加载", xml.contains("<string>Aqua</string>"))
+    check("路径中的特殊字符被转义", LoginItem.plist(for: "/tmp/a&b<c>.app").contains("/tmp/a&amp;b&lt;c&gt;.app"))
 
-    print("\n[4] 真实扫描 + 注入")
+    // MARK: - 5. 真实扫描
+
+    print("\n[5] 真实扫描 + 注入")
 
     let scan = Discovery.scan(includeSystem: true)
     check("扫描有结果", !scan.items.isEmpty, "\(scan.items.count) 项")

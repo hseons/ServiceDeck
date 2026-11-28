@@ -66,6 +66,8 @@ struct MenuBarLabel: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // app 位置变了（build/ → /Applications）时把自启配置里的路径同步过来
+        LoginItem.syncPathIfNeeded()
         #if DEMO
         // 截图脚本用：SD_APPEARANCE=light 时切浅色外观。正式构建不含这段。
         // 必须在 willFinishLaunching 设置，didFinishLaunching 时 SwiftUI 的窗口已经建好了。
@@ -77,6 +79,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 冷启动直接展示主窗口；关窗后由 MainView.onDisappear 退回菜单栏常驻
+        // 开机自启拉起时不弹主窗口，只驻留菜单栏
+        if AppRuntime.silentLaunch {
+            NSApp.setActivationPolicy(.accessory)
+            // SwiftUI 的 Window scene 自己会把窗口建出来并显示，
+            // 只设 accessory 藏不住，得在窗口建好之后显式收起来
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                for w in NSApp.windows where w.canBecomeMain { w.orderOut(nil) }
+            }
+            return
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {

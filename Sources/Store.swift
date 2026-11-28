@@ -29,6 +29,9 @@ final class ServiceStore: ObservableObject {
 
     @Published var autoRefresh: Bool = true { didSet { setupTimer() } }
 
+    /// 开机自启（LaunchAgent 是否存在）
+    @Published var launchAtLogin: Bool = LoginItem.isEnabled
+
     /// 日志跟随：每 2 秒重读一次当前选中服务的日志
     @Published var logFollow: Bool = false { didSet { setupLogTimer() } }
 
@@ -80,6 +83,19 @@ final class ServiceStore: ObservableObject {
         logTimer?.tolerance = 0.5
     }
 
+    // MARK: 开机自启
+
+    func setLaunchAtLogin(_ on: Bool) {
+        if DemoMode.isActive {
+            launchAtLogin = on
+            return
+        }
+        if on == launchAtLogin { return }
+        let r = on ? LoginItem.enable() : LoginItem.disable()
+        launchAtLogin = LoginItem.isEnabled
+        showToast(ActionResult(ok: r.ok, message: r.message, action: .start, target: "开机自启", title: "开机自启"))
+    }
+
     // MARK: 扫描
 
     func refresh() {
@@ -96,6 +112,8 @@ final class ServiceStore: ObservableObject {
                 self.lastRefresh = Date()
                 self.isRefreshing = false
                 self.loadError = nil
+                // 外部可能改动过（手动删了 plist、另一个实例改了），跟界面保持同步
+                self.launchAtLogin = LoginItem.isEnabled
                 if let sid = self.selectedID, !self.items.contains(where: { $0.id == sid }) {
                     self.selectedID = nil
                 }

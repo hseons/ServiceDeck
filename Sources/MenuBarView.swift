@@ -22,6 +22,16 @@ struct MenuBarView: View {
             footer
         }
         .frame(width: 340, height: 480)
+        .overlay(alignment: .bottom) {
+            // 面板里也要能看到操作结果，否则开关失败时只剩勾选回弹，看不出原因
+            if let toast = store.toast {
+                ToastView(result: toast)
+                    .id(toast.target + toast.action.rawValue + toast.message)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 46)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.8), value: store.toast?.message)
+            }
+        }
     }
 
     // MARK: header
@@ -122,9 +132,22 @@ struct MenuBarView: View {
 
             Spacer()
 
-            Toggle("仅运行中", isOn: $store.onlyRunning)
-                .toggleStyle(.checkbox)
-                .font(.system(size: 10))
+            Toggle("开机自启", isOn: Binding(
+                get: { store.launchAtLogin },
+                set: { store.setLaunchAtLogin($0) }
+            ))
+            .toggleStyle(.checkbox)
+            .font(.system(size: 10))
+            .fixedSize()
+            .help("登录时自动启动，只驻留菜单栏")
+
+            Toggle(isOn: $store.onlyRunning) {
+                Image(systemName: store.onlyRunning ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 12))
+            }
+            .toggleStyle(.button)
+            .buttonStyle(.borderless)
+            .help("仅显示运行中")
 
             Button {
                 NSApplication.shared.terminate(nil)
@@ -140,6 +163,7 @@ struct MenuBarView: View {
     }
 
     private func openMain() {
+        NSApp.setActivationPolicy(.regular)
         openWindow(id: "main")
         NSApplication.shared.activate(ignoringOtherApps: true)
     }

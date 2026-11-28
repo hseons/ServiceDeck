@@ -70,10 +70,11 @@ cd ServiceDeck
 open build/ServiceDeck.app
 ```
 
-装到「应用程序」：
+装到「应用程序」，顺便开启开机自启：
 
 ```bash
-./install.sh
+./install.sh                  # 只安装
+./install.sh --login-item     # 安装 + 开机自启
 ```
 
 `build.sh` 用 `swiftc` 直接编译，不需要 Xcode 工程文件，最后 ad-hoc 签名（`codesign -s -`）。首次打开如果被 Gatekeeper 拦，右键 → 打开，或 `xattr -cr /Applications/ServiceDeck.app`。
@@ -84,7 +85,19 @@ open build/ServiceDeck.app
 
 列表行 hover 出三个按钮：启动或停止、重启、更多（启用/禁用/结束进程/复制命令）。右侧详情面板分卡片：端口、标识（label、PID、上次退出码）、定义（命令行、plist 路径、RunAtLoad/KeepAlive）、标注、日志。
 
+菜单栏面板底部有三个常驻开关：开机自启、仅显示运行中、退出。点菜单栏图标里的「主窗口」可以打开完整界面。
+
 独立进程（第四类）只能「结束」——它没有守护配置，杀了不会自己回来，也没法由这个应用拉起。想要托管就给它写个 launchd plist。
+
+## 开机自启
+
+菜单栏面板底部，或主窗口工具栏的 ⋯ 菜单里打开「开机自启」。
+
+打开后写入 `~/Library/LaunchAgents/io.github.hseons.servicedeck.plist`，登录时由 launchd 拉起，带 `--silent`：只驻留菜单栏，不弹主窗口；点菜单栏图标的「主窗口」才会出现界面。
+
+没用 `SMAppService`：那套 API 要求 app 有稳定签名标识，本项目是 ad-hoc 签名，注册失败时界面上看不出来。LaunchAgent 就是一个 plist，指向哪个路径、有没有被 launchd 加载都可以直接查。
+
+app 换位置（比如从 `build/` 挪到 `/Applications`）后，下次启动会自动把 plist 里的路径改过来。
 
 ## 工作原理
 
