@@ -300,32 +300,9 @@ struct ServiceRow: View {
 
             Spacer(minLength: 6)
 
-            if hover || busy {
-                HStack(spacing: 4) {
-                    Button {
-                        store.perform(item.isRunning ? .stop : .start, on: item)
-                    } label: {
-                        Image(systemName: busy ? "hourglass" : (item.isRunning ? "stop.fill" : "play.fill"))
-                    }
-                    .buttonStyle(RowIconStyle(tint: item.isRunning ? Palette.danger : Palette.running))
-                    .disabled(busy || !item.controllable)
-                    .help(item.isRunning ? "停止" : "启动")
-
-                    Menu {
-                        rowMenu
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 22, height: 20)
-                            .foregroundStyle(Color.secondary)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .frame(width: 22)
-                    .help("更多操作")
-                }
-                .transition(.opacity)
-            } else {
+            // 状态文字和 hover 按钮占同一块位置，宽度固定：
+            // 两者并排时会被 Spacer 挤压，窄窗口下按钮被压成几个像素的色块。
+            ZStack(alignment: .trailing) {
                 Text(item.state.title)
                     .font(.system(size: 10))
                     .lineLimit(1)
@@ -333,7 +310,37 @@ struct ServiceRow: View {
                     .foregroundStyle(item.state == .running ? Palette.running
                                      : item.state == .error ? Palette.danger
                                      : Color.secondary.opacity(0.5))
+                    .opacity(hover || busy ? 0 : 1)
+
+                if hover || busy {
+                    HStack(spacing: 4) {
+                        Button {
+                            store.perform(item.isRunning ? .stop : .start, on: item)
+                        } label: {
+                            Image(systemName: busy ? "hourglass" : (item.isRunning ? "stop.fill" : "play.fill"))
+                        }
+                        .buttonStyle(RowIconStyle(tint: item.isRunning ? Palette.danger : Palette.running))
+                        .disabled(busy || !item.controllable)
+                        .help(item.isRunning ? "停止" : "启动")
+
+                        Menu {
+                            rowMenu
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 22, height: 20)
+                                .foregroundStyle(Color.secondary)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(width: 22)
+                        .help("更多操作")
+                    }
+                    .fixedSize()
+                    .transition(.opacity)
+                }
             }
+            .frame(width: 62, alignment: .trailing)
         }
         .padding(.vertical, 3)
         .contentShape(Rectangle())

@@ -37,8 +37,25 @@ final class ServiceStore: ObservableObject {
     private var toastToken = UUID()
 
     init() {
+        if DemoMode.isActive {
+            loadDemo()
+            return
+        }
         refresh()
         setupTimer()
+    }
+
+    /// 演示模式的数据装载（仅 -D DEMO 构建里不空）
+    private func loadDemo() {
+        #if DEMO
+        items = DemoData.items
+        notes = ["演示模式：以下为虚构样例，不读取本机服务"]
+        lastRefresh = Date()
+        let first = items.first { $0.kind == .launchAgent && $0.isRunning }
+        selectedID = first?.id
+        logPath = first?.logPath
+        logText = DemoData.logSample
+        #endif
     }
 
     // MARK: 定时
@@ -66,6 +83,7 @@ final class ServiceStore: ObservableObject {
     // MARK: 扫描
 
     func refresh() {
+        if DemoMode.isActive { return }
         guard !isRefreshing else { return }
         isRefreshing = true
         let includeSystem = showSystemItems
@@ -115,6 +133,11 @@ final class ServiceStore: ObservableObject {
     // MARK: 操作
 
     func perform(_ action: ServiceAction, on item: ServiceItem) {
+        if DemoMode.isActive {
+            toast = ActionResult(ok: true, message: "演示模式：不执行真实操作",
+                                  action: action, target: item.displayName)
+            return
+        }
         guard !busyIDs.contains(item.id) else { return }
         busyIDs.insert(item.id)
         let includeSystem = showSystemItems
@@ -169,6 +192,7 @@ final class ServiceStore: ObservableObject {
     }
 
     func reloadLog() {
+        if DemoMode.isActive { return }
         guard let sid = selectedID,
               let item = items.first(where: { $0.id == sid }),
               let path = item.logPath else {

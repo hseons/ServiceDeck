@@ -1,0 +1,242 @@
+import Foundation
+
+// MARK: - 演示模式
+//
+// 只在带 -D DEMO 编译时生效（见 make_shots.sh）。
+// 正式构建里 DemoMode.isActive 恒为 false，下面的样例数据也完全不参与编译，
+// 截图和文档用的是虚构服务，不会把谁本机跑了什么带出去。
+
+enum DemoMode {
+    #if DEMO
+    static let isActive = true
+    #else
+    static let isActive = false
+    #endif
+}
+
+#if DEMO
+
+enum DemoData {
+
+    static let items: [ServiceItem] = [
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.api",
+            key: "dev.studio.api",
+            displayName: "dev.studio.api",
+            kind: .launchAgent,
+            state: .running,
+            pid: 4211,
+            lastExit: 0,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.api.plist",
+            program: "/opt/homebrew/bin/node",
+            arguments: ["/Users/demo/apps/api/dist/index.js", "--port", "8080"],
+            stdoutPath: "/Users/demo/Library/Logs/studio/api.log",
+            stderrPath: "/Users/demo/Library/Logs/studio/api.error.log",
+            runAtLoad: true,
+            keepAlive: true,
+            workingDirectory: "/Users/demo/apps/api",
+            ports: [8080],
+            alias: "订单 API",
+            note: "对外接口，改端口前先看 nginx 转发规则",
+            conflictPorts: [8080]
+        ),
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.realtime",
+            key: "dev.studio.realtime",
+            displayName: "dev.studio.realtime",
+            kind: .launchAgent,
+            state: .running,
+            pid: 4232,
+            lastExit: 0,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.realtime.plist",
+            program: "/opt/homebrew/bin/node",
+            arguments: ["/Users/demo/apps/realtime/server.js"],
+            stdoutPath: "/Users/demo/Library/Logs/studio/realtime.log",
+            runAtLoad: true,
+            keepAlive: true,
+            ports: [9091],
+            alias: "实时网关"
+        ),
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.worker",
+            key: "dev.studio.worker",
+            displayName: "dev.studio.worker",
+            kind: .launchAgent,
+            state: .running,
+            pid: 4250,
+            lastExit: 1,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.worker.plist",
+            program: "/Users/demo/.local/bin/worker",
+            arguments: ["--concurrency", "4"],
+            stdoutPath: "/Users/demo/Library/Logs/studio/worker.log",
+            runAtLoad: true,
+            keepAlive: true,
+            note: "上次重启退过 1，现在跑着，不用管"
+        ),
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.scheduler",
+            key: "dev.studio.scheduler",
+            displayName: "dev.studio.scheduler",
+            kind: .launchAgent,
+            state: .stopped,
+            lastExit: 2,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.scheduler.plist",
+            program: "/Users/demo/.local/bin/scheduler",
+            arguments: ["--every", "60s"],
+            stdoutPath: "/Users/demo/Library/Logs/studio/scheduler.log",
+            runAtLoad: false
+        ),
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.web",
+            key: "dev.studio.web",
+            displayName: "dev.studio.web",
+            kind: .launchAgent,
+            state: .running,
+            pid: 4301,
+            lastExit: 0,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.web.plist",
+            program: "/opt/homebrew/bin/node",
+            arguments: ["/Users/demo/apps/web/.output/server/index.mjs"],
+            stdoutPath: "/Users/demo/Library/Logs/studio/web.log",
+            runAtLoad: true,
+            ports: [3000],
+            alias: "控制台"
+        ),
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.legacy-api",
+            key: "dev.studio.legacy-api",
+            displayName: "dev.studio.legacy-api",
+            kind: .launchAgent,
+            state: .disabled,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.legacy-api.plist",
+            program: "/Users/demo/.local/bin/legacy-api",
+            arguments: ["--port", "8080"],
+            configPorts: [8080],
+            note: "已经停用，配置文件还留着 8080",
+            conflictPorts: [8080]
+        ),
+
+        ServiceItem(
+            id: "launchAgent|dev.studio.docs",
+            key: "dev.studio.docs",
+            displayName: "dev.studio.docs",
+            kind: .launchAgent,
+            state: .notLoaded,
+            plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.docs.plist",
+            program: "/opt/homebrew/bin/node",
+            arguments: ["/Users/demo/apps/docs/serve.js"],
+            runAtLoad: false
+        ),
+
+        ServiceItem(
+            id: "launchDaemon|com.example.metrics",
+            key: "com.example.metrics",
+            displayName: "com.example.metrics",
+            kind: .launchDaemon,
+            state: .running,
+            pid: 388,
+            lastExit: 0,
+            plistPath: "/Library/LaunchDaemons/com.example.metrics.plist",
+            program: "/usr/local/bin/metrics-agent",
+            arguments: ["--listen", ":9100"],
+            stdoutPath: "/var/log/metrics.log",
+            runAtLoad: true,
+            keepAlive: true,
+            ports: [9100],
+            user: "root",
+            alias: "指标采集"
+        ),
+
+        ServiceItem(
+            id: "launchDaemon|com.example.agent",
+            key: "com.example.agent",
+            displayName: "com.example.agent",
+            kind: .launchDaemon,
+            state: .stopped,
+            lastExit: 0,
+            plistPath: "/Library/LaunchDaemons/com.example.agent.plist",
+            program: "/usr/local/bin/agent",
+            runAtLoad: false,
+            user: "root"
+        ),
+
+        ServiceItem(
+            id: "brew|postgresql@16",
+            key: "postgresql@16",
+            displayName: "postgresql@16",
+            kind: .brew,
+            state: .running,
+            pid: 902,
+            lastExit: 0,
+            program: "/opt/homebrew/opt/postgresql@16/bin/postgres",
+            arguments: ["-D", "/opt/homebrew/var/postgresql@16"],
+            stdoutPath: "/opt/homebrew/var/log/postgresql@16.log",
+            ports: [5432],
+            brewName: "postgresql@16",
+            brewFile: "/Users/demo/Library/LaunchAgents/homebrew.mxcl.postgresql@16.plist",
+            alias: "数据库"
+        ),
+
+        ServiceItem(
+            id: "brew|redis",
+            key: "redis",
+            displayName: "redis",
+            kind: .brew,
+            state: .stopped,
+            lastExit: 0,
+            program: "/opt/homebrew/opt/redis/bin/redis-server",
+            configPorts: [6379],
+            brewName: "redis",
+            brewFile: "/Users/demo/Library/LaunchAgents/homebrew.mxcl.redis.plist"
+        ),
+
+        ServiceItem(
+            id: "process|5122",
+            key: "pid:5122",
+            displayName: "node",
+            kind: .process,
+            state: .running,
+            pid: 5122,
+            program: "/Users/demo/.nvm/versions/node/v22.11.0/bin/node",
+            arguments: ["vite", "--port", "5173"],
+            workingDirectory: "/Users/demo/apps/dashboard",
+            ports: [5173],
+            commandLine: "node /Users/demo/apps/dashboard/node_modules/.bin/vite --port 5173"
+        ),
+
+        ServiceItem(
+            id: "process|5150",
+            key: "pid:5150",
+            displayName: "python3",
+            kind: .process,
+            state: .running,
+            pid: 5150,
+            program: "/opt/homebrew/bin/python3.12",
+            arguments: ["-m", "http.server", "8000"],
+            workingDirectory: "/Users/demo/share",
+            ports: [8000],
+            commandLine: "python3 -m http.server 8000"
+        )
+    ]
+
+    static let logSample = """
+    [08:32:11] studio-api 1.4.2 starting
+    [08:32:11] config loaded from /Users/demo/apps/api/.env
+    [08:32:11] listening on :8080
+    [08:32:11] connected to postgresql://localhost:5432/studio
+    [08:32:14] worker pool ready (4 threads)
+    [08:33:02] GET /api/orders 200 12ms
+    [08:33:02] GET  /api/orders/1024 200 4ms
+    [08:33:07] POST /api/orders 201 31ms
+    [08:33:19] cache warm-up complete (1284 keys)
+    [08:33:41] GET  /api/orders?status=open 200 9ms
+    """
+}
+
+#endif

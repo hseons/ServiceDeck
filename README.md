@@ -4,6 +4,8 @@ macOS 上所有正在跑的服务，一个窗口看全 —— launchd 用户服�
 
 ![ServiceDeck 主窗口](docs/main-window.png)
 
+> 截图里的服务名都是虚构样例，由 `make_shots.sh` 用 `-D DEMO` 编出的演示版生成，不读本机数据。
+
 ## 为什么又写一个
 
 已有的工具都只覆盖一类来源：

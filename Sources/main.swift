@@ -13,6 +13,11 @@ struct ServiceDeckApp: App {
             MainView()
                 .environmentObject(store)
                 .frame(minWidth: 900, minHeight: 560)
+                #if DEMO
+                // 截图脚本用：SD_APPEARANCE=light 时强制浅色。NSApp/window 的
+                // appearance 都盖不住 SwiftUI 场景，只能在 scene 层指定。
+                .preferredColorScheme(ProcessInfo.processInfo.environment["SD_APPEARANCE"] == "light" ? .light : nil)
+                #endif
         }
         .defaultSize(width: 1020, height: 680)
         .commands {
@@ -60,11 +65,27 @@ struct MenuBarLabel: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        #if DEMO
+        // 截图脚本用：SD_APPEARANCE=light 时切浅色外观。正式构建不含这段。
+        // 必须在 willFinishLaunching 设置，didFinishLaunching 时 SwiftUI 的窗口已经建好了。
+        if ProcessInfo.processInfo.environment["SD_APPEARANCE"] == "light" {
+            NSApp.appearance = NSAppearance(named: .aqua)
+        }
+        #endif
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 冷启动直接展示主窗口；关窗后由 MainView.onDisappear 退回菜单栏常驻
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            #if DEMO
+            // 只设 NSApp.appearance 对 SwiftUI 场景无效，必须落到每个窗口上
+            if ProcessInfo.processInfo.environment["SD_APPEARANCE"] == "light" {
+                for w in NSApp.windows { w.appearance = NSAppearance(named: .aqua) }
+            }
+            #endif
             for w in NSApp.windows where w.canBecomeMain {
                 // 系统会记住上次窗口大小；首次或过小时给一个合适的初始尺寸
                 if w.frame.width < 900 || w.frame.height < 560 {
