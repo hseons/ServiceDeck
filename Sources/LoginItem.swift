@@ -28,6 +28,18 @@ enum LoginItem {
         return Bundle.main.bundlePath
     }
 
+    /// 配置里实际指向的 app。status 要报这个，而不是「当前进程所在的 bundle」——
+    /// 用 build/loginitem 查状态时，AppKit 的 bundlePath 是 build/，会误导人。
+    static var configuredAppPath: String? {
+        guard let data = FileManager.default.contents(atPath: plistPath),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dict = plist as? [String: Any],
+              let args = dict["ProgramArguments"] as? [String],
+              let idx = args.firstIndex(of: "-a"), idx + 1 < args.count
+        else { return nil }
+        return args[idx + 1]
+    }
+
     private static var domain: String { "gui/\(getuid())" }
 
     // MARK: 开关

@@ -23,7 +23,7 @@ struct LoginItemCLI {
             exit(0)
         case "status":
             print(LoginItem.isEnabled ? "enabled" : "disabled")
-            print("app:   \(LoginItem.appPath)")
+            print("app:   \(LoginItem.configuredAppPath ?? LoginItem.appPath)")
             print("plist: \(LoginItem.plistPath)")
         default:
             print("usage: loginitem status|enable|disable")
