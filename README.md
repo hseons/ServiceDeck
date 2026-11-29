@@ -125,7 +125,7 @@ app 换位置（比如从 `build/` 挪到 `/Applications`）后，下次启动�
 
 控制走 `launchctl bootstrap / bootout / kickstart / enable / disable`（用户域免密，系统域走一次管理员授权弹窗）和 `brew services start|stop|restart`。
 
-细节和踩过的坑写在 [docs/architecture.md](docs/architecture.md)。
+细节和踩过的坑写在 [docs/architecture.md](docs/architecture.md)，下一步计划在 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 自检
 
