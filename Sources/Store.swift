@@ -54,17 +54,26 @@ final class ServiceStore: ObservableObject {
     }
     @Published var notifyStatus: String = ""
 
-    /// 上一轮扫描的状态快照，用来判断「从运行变成没运行」
-    private var lastStates: [String: ServiceState] = [:]
+    /// 上一轮扫描的指纹，用来判断状态变化。
+    /// 事件历史和退出提醒共用这一份 diff——两条路各算一次必然会漂。
+    private var lastSnapshots: [String: EventBuilder.Snapshot] = [:]
     private var throttle = NotifyThrottle()
-    /// 本应用刚操作过的服务，30 秒内不当作意外退出
+    /// 本应用刚操作过的服务，45 秒内不当作意外退出
     private var controlledAt: [String: Date] = [:]
+
+    /// 事件库。写入是异步的，revision 变了就重新读一次给界面用。
+    let events = EventStore.shared
+    @Published private(set) var eventTick = 0
+    private var eventObserver: AnyCancellable?
 
     private var timer: Timer?
     private var logTimer: Timer?
     private var toastToken = UUID()
 
     init() {
+        eventObserver = events.$revision
+            .receive(on: RunLoop.main)
+            .sink { [weak self] rev in self?.eventTick = rev }
         if DemoMode.isActive {
             loadDemo()
             return
@@ -85,6 +94,10 @@ final class ServiceStore: ObservableObject {
         selectedID = first?.id
         logPath = first?.logPath
         logText = DemoData.logSample
+        // 演示事件只进内存：虚构数据不写进用户的真实历史
+        events.seedDemo(DemoData.events)
+        lastSnapshots = Dictionary(items.map { ($0.id, EventBuilder.Snapshot($0)) },
+                                   uniquingKeysWith: { a, _ in a })
         if ProcessInfo.processInfo.environment["SD_BATCH"] == "1" {
             selecting = true
             checkedIDs = Set(items.prefix(2).map(\.id))
@@ -143,7 +156,7 @@ final class ServiceStore: ObservableObject {
                 self.lastRefresh = Date()
                 self.isRefreshing = false
                 self.loadError = nil
-                self.detectUnexpectedExits(decorated)
+                self.recordTransitions(decorated)
                 // 外部可能改动过（手动删了 plist、另一个实例改了），跟界面保持同步
                 self.launchAtLogin = LoginItem.isEnabled
                 if let sid = self.selectedID, !self.items.contains(where: { $0.id == sid }) {
@@ -193,21 +206,33 @@ final class ServiceStore: ObservableObject {
         if checkedIDs == all { checkedIDs.removeAll() } else { checkedIDs = all }
     }
 
-    // MARK: 意外退出提醒
+    // MARK: 状态变化 → 事件历史 + 退出提醒
 
-    /// 上一轮还在跑、这一轮没在跑，且不是本应用刚操作过的 —— 才算意外退出。
-    /// launchd 会保留上轮退出码，所以「退出码非 0」不能单独作为判据。
-    private func detectUnexpectedExits(_ decorated: [ServiceItem]) {
-        let previous = lastStates
-        lastStates = Dictionary(decorated.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
-        guard notifyOnExit else { return }
+    /// 两轮扫描的 diff 是唯一的事实来源：先落事件，再从事件里挑该提醒的。
+    /// 这样「界面上查得到」和「通知弹过」不会各自算出一套结论。
+    private func recordTransitions(_ decorated: [ServiceItem]) {
         let now = Date()
-        for item in decorated {
-            guard previous[item.id] == .running, !item.isRunning else { continue }
-            if let t = controlledAt[item.id], now.timeIntervalSince(t) < 45 { continue }
-            guard throttle.allow(item.id, now: now) else { continue }
+        let generated = EventBuilder.events(previous: lastSnapshots,
+                                            current: decorated,
+                                            controlledAt: controlledAt,
+                                            now: now)
+        lastSnapshots = Dictionary(decorated.map { ($0.id, EventBuilder.Snapshot($0)) },
+                                   uniquingKeysWith: { a, _ in a })
+        guard !generated.isEmpty else { return }
+        events.record(generated)
+        notifyUnexpected(generated, items: decorated, now: now)
+    }
+
+    /// 异常退出提醒：只看这一轮刚产生的 stop/exit 事件，排除本应用操作和节流窗口。
+    /// launchd 会保留上轮退出码，所以「退出码非 0」不能单独作为判据。
+    private func notifyUnexpected(_ generated: [ServiceEvent], items: [ServiceItem], now: Date) {
+        guard notifyOnExit else { return }
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for e in generated where e.kind == .stop || e.kind == .exit {
+            guard !e.causedByApp, let item = byID[e.serviceID] else { continue }
+            guard throttle.allow(e.serviceID, now: now) else { continue }
             let body: String
-            if let code = item.lastExit, code != 0 {
+            if let code = e.exitCode, code != 0 {
                 body = "\(item.title) 已停止，退出码 \(code)"
             } else {
                 body = "\(item.title) 已停止"
@@ -232,6 +257,9 @@ final class ServiceStore: ObservableObject {
         }
         guard !busyIDs.contains(item.id) else { return }
         busyIDs.insert(item.id)
+        // 先记下「这是我们点的」。操作是异步的，等结果回来才记的话，
+        // 中途那一次 5 秒刷新会把它当成意外退出，白白弹一条通知。
+        controlledAt[item.id] = Date()
         let includeSystem = showSystemItems
         DispatchQueue.global(qos: .userInitiated).async {
             let res = Controller.perform(action, on: item)
@@ -260,6 +288,7 @@ final class ServiceStore: ObservableObject {
                 self.busyIDs.remove(item.id)
                 self.controlledAt[item.id] = Date()
                 self.showToast(res)
+                self.recordTransitions(decorated)
                 if self.selectedID == item.id { self.reloadLog() }
             }
         }
@@ -277,6 +306,8 @@ final class ServiceStore: ObservableObject {
         let ids = Set(targets.map { $0.id })
         guard busyIDs.isDisjoint(with: ids) else { return }
         busyIDs.formUnion(ids)
+        let startedAt = Date()
+        for id in ids { controlledAt[id] = startedAt }
         let includeSystem = showSystemItems
         DispatchQueue.global(qos: .userInitiated).async {
             var results: [ActionResult] = []
@@ -297,7 +328,7 @@ final class ServiceStore: ObservableObject {
                 self.busyIDs.subtract(ids)
                 let now = Date()
                 for id in ids { self.controlledAt[id] = now }
-                self.lastStates = Dictionary(decorated.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+                self.recordTransitions(decorated)
                 var summary = BatchSummary.make(results, action: action)
                 let running = decorated.filter { ids.contains($0.id) && $0.isRunning }.count
                 summary.message += "，当前 \(running) 个在运行"
@@ -401,6 +432,7 @@ final class ServiceStore: ObservableObject {
         if item.note.lowercased().contains(q) { return true }
         if item.detailProgram.lowercased().contains(q) { return true }
         if item.ports.contains(where: { String($0).contains(q) }) { return true }
+        if item.udpPorts.contains(where: { String($0).contains(q) }) { return true }
         if item.kind.title.contains(q) { return true }
         return false
     }
@@ -426,6 +458,16 @@ final class ServiceStore: ObservableObject {
                 (a.ports.min() ?? 99999) < (b.ports.min() ?? 99999)
             }
         }
+        // 「需要关注」默认按最近 24 小时异常次数排序：反复重启的排在前面。
+        // 用户显式选了名称 / 来源 / 端口排序时尊重他们的选择。
+        if filter == .attention, sort == .state {
+            list.sort { a, b in
+                let ca = events.abnormalCount24h(a.id), cb = events.abnormalCount24h(b.id)
+                if ca != cb { return ca > cb }
+                if a.state.level != b.state.level { return a.state.level < b.state.level }
+                return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            }
+        }
         return list
     }
 
@@ -433,7 +475,24 @@ final class ServiceStore: ObservableObject {
 
     var attentionCount: Int { items.filter { $0.needsAttention }.count }
 
-    var conflictPortCount: Int { Set(items.flatMap { $0.conflictPorts }).count }
+    var conflictPortCount: Int {
+        Set(items.flatMap { item in
+            item.conflictPorts.map { "tcp:\($0)" } + item.conflictUDPPorts.map { "udp:\($0)" }
+        }).count
+    }
+
+    /// 最近 24 小时的异常次数（侧栏与列表用）
+    func abnormalCount24h(_ item: ServiceItem) -> Int { events.abnormalCount24h(item.id) }
+
+    var abnormal24hTotal: Int {
+        items.reduce(0) { $0 + events.abnormalCount24h($1.id) }
+    }
+
+    /// 详情卡片展示的事件（最新在前）
+    func recentEvents(for item: ServiceItem,
+                      limit: Int = EventStore.detailLimit) -> [ServiceEvent] {
+        Array(events.recent(for: item.id, limit: limit).reversed())
+    }
 
     var selectedItem: ServiceItem? {
         guard let sid = selectedID else { return nil }
@@ -462,9 +521,11 @@ final class ServiceStore: ObservableObject {
         var lines = ["| 名称 | 来源 | 状态 | PID | 端口 | 标识 |",
                      "| --- | --- | --- | --- | --- | --- |"]
         for item in visibleItems {
-            let ports = item.ports.isEmpty
+            var exposed: [String] = item.ports.map { ":\($0)" }
+            exposed += item.udpPorts.map { "\($0)/udp" }
+            let ports = exposed.isEmpty
                 ? (item.configPorts.isEmpty ? "—" : "配置 " + item.configPorts.map { ":\($0)" }.joined(separator: " "))
-                : item.ports.map { ":\($0)" }.joined(separator: " ")
+                : exposed.joined(separator: " ")
             let name = item.alias.isEmpty ? item.displayName : "\(item.alias)（\(item.displayName)）"
             lines.append("| \(name) | \(item.kind.title) | \(item.state.title) | \(item.pid.map(String.init) ?? "—") | \(ports) | `\(item.key)` |")
         }

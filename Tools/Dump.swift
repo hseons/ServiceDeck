@@ -21,7 +21,9 @@ struct Dump {
             return $0.displayName < $1.displayName
         }
         for i in sorted {
-            let ports = i.ports.isEmpty ? "-" : i.ports.map(String.init).joined(separator: ",")
+            let tcp = i.ports.map(String.init)
+            let udp = i.udpPorts.map { "\($0)/udp" }
+            let ports = (tcp + udp).isEmpty ? "-" : (tcp + udp).joined(separator: ",")
             let pid = i.pid.map(String.init) ?? "-"
             print(String(format: "%-13@ %-10@ %-6@ %-8@ %-4d %-44@ %@",
                          i.kind.rawValue as NSString,

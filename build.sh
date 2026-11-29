@@ -41,7 +41,7 @@ echo "==> 编译命令行工具"
 CORE="Sources/Models.swift Sources/System.swift Sources/Discovery.swift"
 swiftc -O -swift-version 5 -parse-as-library $CORE Tools/Dump.swift -o "$BUILD_DIR/dump"
 swiftc -O -swift-version 5 -parse-as-library $CORE Sources/Controller.swift Tools/Control.swift -o "$BUILD_DIR/control"
-swiftc -O -swift-version 5 -parse-as-library $CORE Sources/Annotations.swift Sources/LoginItem.swift Tools/SelfCheck.swift -o "$BUILD_DIR/selfcheck"
+swiftc -O -swift-version 5 -parse-as-library $CORE Sources/Annotations.swift Sources/LoginItem.swift Sources/Events.swift Tools/SelfCheck.swift -o "$BUILD_DIR/selfcheck" -framework Combine
 swiftc -O -swift-version 5 -parse-as-library $CORE Sources/LoginItem.swift Tools/LoginItemCLI.swift -o "$BUILD_DIR/loginitem"
 echo "    build/dump build/control build/selfcheck build/loginitem"
 

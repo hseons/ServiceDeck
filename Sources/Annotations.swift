@@ -64,16 +64,25 @@ final class AnnotationStore {
 enum Annotator {
     /// 把用户标注和端口冲突写回扫描结果。
     ///
-    /// 冲突判定把「实际监听端口」和「配置声明的端口」放进同一个池子统计：
+    /// 冲突判定把「实际绑定端口」和「配置声明的端口」放进同一个池子统计：
     /// 超过一个服务碰过同一端口就算冲突——包括「A 配置了 8795 而 B 正占着 8795」
     /// 这种更常见的情况，因为用户点 A 的启动键会直接失败。
+    ///
+    /// TCP 和 UDP 分池：同一个端口号在两种协议下是两个独立 socket，
+    /// 一个服务监听 8080/TCP、另一个绑定 8080/UDP 并不冲突。
+    /// 配置里声明的端口看不出协议，同时进两个池子，这样它和任一侧的实际绑定
+    /// 撞上都能被发现。
     static func decorate(_ items: [ServiceItem]) -> [ServiceItem] {
         let annotations = AnnotationStore.shared.all()
 
-        var portOwners: [Int: Set<String>] = [:]
+        var tcpOwners: [Int: Set<String>] = [:]
+        var udpOwners: [Int: Set<String>] = [:]
         for item in items {
             for port in Set(item.ports + item.configPorts) {
-                portOwners[port, default: []].insert(item.key)
+                tcpOwners[port, default: []].insert(item.key)
+            }
+            for port in Set(item.udpPorts + item.configPorts) {
+                udpOwners[port, default: []].insert(item.key)
             }
         }
 
@@ -83,8 +92,10 @@ enum Annotator {
                 item.alias = a.alias
                 item.note = a.note
             }
-            let mine = Set(item.ports + item.configPorts)
-            item.conflictPorts = mine.filter { (portOwners[$0]?.count ?? 0) > 1 }.sorted()
+            item.conflictPorts = Set(item.ports + item.configPorts)
+                .filter { (tcpOwners[$0]?.count ?? 0) > 1 }.sorted()
+            item.conflictUDPPorts = Set(item.udpPorts + item.configPorts)
+                .filter { (udpOwners[$0]?.count ?? 0) > 1 }.sorted()
             return item
         }
     }

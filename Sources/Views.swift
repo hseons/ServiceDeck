@@ -63,6 +63,16 @@ struct Sidebar: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if store.abnormal24hTotal > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 8))
+                            .foregroundStyle(Palette.warning)
+                        Text("24 小时内 \(store.abnormal24hTotal) 次异常")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 if let d = store.lastRefresh {
                     Text("刷新于 " + d.formatted(date: .omitted, time: .standard))
                         .font(.caption2.monospacedDigit())
@@ -337,11 +347,11 @@ struct ServiceRow: View {
                             .background(Capsule().fill(Palette.warning.opacity(0.18)))
                             .foregroundStyle(Palette.warning)
                     }
-                    if !item.conflictPorts.isEmpty {
+                    if item.hasPortConflict {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 9))
                             .foregroundStyle(Palette.danger)
-                            .help("端口冲突：" + item.conflictPorts.map { ":\($0)" }.joined(separator: ", "))
+                            .help("端口冲突：" + item.conflictLabels.joined(separator: ", "))
                     }
                 }
                 HStack(spacing: 5) {
@@ -540,15 +550,16 @@ struct DetailPane: View {
                 header(item)
                 controls(item)
 
-                if !item.conflictPorts.isEmpty {
+                if item.hasPortConflict {
                     conflictBanner(item)
                 }
 
-                if !item.ports.isEmpty || !item.configPorts.isEmpty {
+                if !item.ports.isEmpty || !item.udpPorts.isEmpty || !item.configPorts.isEmpty {
                     ports(item)
                 }
 
                 identity(item)
+                eventsCard(item)
                 if item.pid != nil { processes(item) }
                 definition(item)
                 annotationEditor(item)
@@ -650,20 +661,39 @@ struct DetailPane: View {
 
     private func conflictDetail(_ item: ServiceItem) -> String {
         var parts: [String] = []
+        var reported = Set<Int>()
         for port in item.conflictPorts {
-            let others = store.items.filter { $0.key != item.key && ($0.ports + $0.configPorts).contains(port) }
-            let names = others.map { $0.title }.joined(separator: "、")
-            let mineListening = item.ports.contains(port)
-            let theirListening = others.contains { $0.ports.contains(port) }
-            if mineListening && theirListening {
-                parts.append(":\(port) 同时被多个进程监听（\(names)）")
-            } else if theirListening {
-                parts.append(":\(port) 已被 \(names) 占用，本服务启动会失败")
-            } else {
-                parts.append(":\(port) 与 \(names) 的配置重复")
-            }
+            parts.append(conflictLine(item, port: port, udp: false))
+            reported.insert(port)
+        }
+        for port in item.conflictUDPPorts {
+            // 配置里声明的同号端口在 TCP 侧已经报过，同一句话不说两遍；
+            // 只有本服务确实绑了 UDP 时才单独再提一次。
+            if reported.contains(port) && !item.udpPorts.contains(port) { continue }
+            parts.append(conflictLine(item, port: port, udp: true))
         }
         return parts.joined(separator: "；")
+    }
+
+    private func conflictLine(_ item: ServiceItem, port: Int, udp: Bool) -> String {
+        let peers = store.items.filter { other in
+            guard other.key != item.key else { return false }
+            return udp ? (other.udpPorts + other.configPorts).contains(port)
+                       : (other.ports + other.configPorts).contains(port)
+        }
+        let names = peers.map { $0.title }.joined(separator: "、")
+        let own = udp ? item.udpPorts : item.ports
+        let mineBound = own.contains(port) || item.configPorts.contains(port)
+        let theirBound = peers.contains { (udp ? $0.udpPorts : $0.ports).contains(port) }
+        let label = udp ? "\(port)/udp" : ":\(port)"
+
+        if mineBound && theirBound {
+            return "\(label) 同时被多个进程绑定（\(names)）"
+        }
+        if theirBound {
+            return "\(label) 已被 \(names) 占用，本服务启动会失败"
+        }
+        return "\(label) 与 \(names) 的配置重复"
     }
 
     // MARK: 卡片
@@ -673,8 +703,22 @@ struct DetailPane: View {
             VStack(alignment: .leading, spacing: 5) {
                 if !item.ports.isEmpty {
                     HStack(spacing: 5) {
+                        Text("TCP")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Palette.accent.opacity(0.85))
                         ForEach(item.ports, id: \.self) { p in
                             PortChip(port: p, conflict: item.conflictPorts.contains(p))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if !item.udpPorts.isEmpty {
+                    HStack(spacing: 5) {
+                        Text("UDP")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Palette.udp.opacity(0.85))
+                        ForEach(item.udpPorts, id: \.self) { p in
+                            PortChip(port: p, conflict: item.conflictUDPPorts.contains(p), udp: true)
                         }
                         Spacer(minLength: 0)
                     }
@@ -685,7 +729,9 @@ struct DetailPane: View {
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
                         ForEach(item.configPorts, id: \.self) { p in
-                            PortChip(port: p, conflict: item.conflictPorts.contains(p), dimmed: !item.ports.contains(p))
+                            PortChip(port: p,
+                                     conflict: item.conflictPorts.contains(p) || item.conflictUDPPorts.contains(p),
+                                     dimmed: !item.ports.contains(p) && !item.udpPorts.contains(p))
                         }
                         Spacer(minLength: 0)
                     }
@@ -711,6 +757,70 @@ struct DetailPane: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: 事件历史
+
+    private static let relativeTime: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f
+    }()
+
+    /// 最近 N 条状态变化。系统通知授权被拒的人，答案在这里。
+    private func eventsCard(_ item: ServiceItem) -> some View {
+        // 事件是异步写入的，读一下版本号让 SwiftUI 建立依赖
+        _ = store.eventTick
+        let list = store.recentEvents(for: item)
+        let total = store.events.totalCount(for: item.id)
+        let abnormal = store.abnormalCount24h(item)
+        return CardBox("最近事件", accessory: total > 0 ? AnyView(
+            Text(abnormal > 0 ? "24h 异常 \(abnormal) · 共 \(total) 条" : "共 \(total) 条")
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(abnormal > 0 ? Palette.warning : Color.secondary.opacity(0.7))
+        ) : nil) {
+            if list.isEmpty {
+                Text("还没有状态变化记录。启停、异常退出、KeepAlive 重新拉起都会记在这里。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(list) { e in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Circle()
+                                .fill(eventTint(e))
+                                .frame(width: 5, height: 5)
+                            Text(Self.relativeTime.localizedString(for: e.date, relativeTo: Date()))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 66, alignment: .leading)
+                            Text(e.kind.title)
+                                .font(.system(size: 10, weight: e.isAbnormal ? .semibold : .regular))
+                                .foregroundStyle(eventTint(e))
+                            if !e.detail.isEmpty {
+                                Text(e.detail)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .help(e.date.formatted(date: .abbreviated, time: .standard)
+                              + (e.causedByApp ? " · 由本应用操作" : ""))
+                    }
+                }
+            }
+        }
+    }
+
+    private func eventTint(_ e: ServiceEvent) -> Color {
+        switch e.kind {
+        case .error, .exit: return Palette.danger
+        case .restart: return Palette.warning
+        case .start: return Palette.running
+        case .stop: return Color.secondary.opacity(0.7)
         }
     }
 

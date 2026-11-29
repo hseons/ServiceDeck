@@ -93,8 +93,11 @@ struct ServiceItem: Identifiable, Hashable {
     var keepAlive: Bool = false
     var workingDirectory: String? = nil
 
-    /// 实际监听端口（来自 lsof，含子进程）
+    /// 实际监听的 TCP 端口（来自 lsof，含子进程）
     var ports: [Int] = []
+    /// 实际绑定的 UDP 端口（来自 lsof，含子进程）。
+    /// UDP 没有 LISTEN 状态，同一个端口号和 TCP 是两个独立的 socket，冲突要分开算。
+    var udpPorts: [Int] = []
     /// 配置里声明但当前未监听的端口（如 PORT=8795）
     var configPorts: [Int] = []
     /// 独立进程条目的命令行
@@ -110,8 +113,15 @@ struct ServiceItem: Identifiable, Hashable {
     var alias: String = ""
     var note: String = ""
 
-    // MARK: 端口冲突（同一端口被多个服务声明或占用）
+    // MARK: 端口冲突（同一协议下，同一端口被多个服务声明或占用）
     var conflictPorts: [Int] = []
+    var conflictUDPPorts: [Int] = []
+
+    var hasPortConflict: Bool { !conflictPorts.isEmpty || !conflictUDPPorts.isEmpty }
+    /// 冲突端口的展示形式：`:8080` / `8080/udp`
+    var conflictLabels: [String] {
+        conflictPorts.map { ":\($0)" } + conflictUDPPorts.map { "\($0)/udp" }
+    }
 
     // MARK: 子进程（launchd 服务拉起的进程树，深度优先）
     var childProcesses: [ChildProc] = []
@@ -129,7 +139,7 @@ struct ServiceItem: Identifiable, Hashable {
 
     /// 需要用户看一眼：异常退出、或端口与别的服务冲突
     var needsAttention: Bool {
-        if state == .error || !conflictPorts.isEmpty { return true }
+        if state == .error || hasPortConflict { return true }
         // 运行中的服务不关心上次退出码：launchd 会保留上一轮的退出码，
         // 一个正在跑的守护进程上次重启退过 1 是常态，报出来就是噪声。
         if isRunning { return false }
@@ -152,7 +162,9 @@ struct ServiceItem: Identifiable, Hashable {
             let base = URL(fileURLWithPath: prog).lastPathComponent
             if !base.isEmpty, !displayName.localizedCaseInsensitiveContains(base) { parts.append(base) }
         }
-        if !ports.isEmpty { parts.append(":" + ports.map(String.init).joined(separator: ", :")) }
+        var exposed: [String] = ports.map { ":\($0)" }
+        exposed += udpPorts.map { "\($0)/udp" }
+        if !exposed.isEmpty { parts.append(exposed.joined(separator: ", ")) }
         else if !configPorts.isEmpty { parts.append("配置 :" + configPorts.map(String.init).joined(separator: ", :")) }
         if state == .error, let c = lastExit { parts.append("exit \(c)") }
         if kind == .brew, let n = brewName { parts.append(n) }

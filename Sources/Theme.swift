@@ -12,6 +12,8 @@ enum Palette {
     static let running = Color(red: 0.24, green: 0.78, blue: 0.50)
     static let warning = Color(red: 0.96, green: 0.66, blue: 0.24)
     static let danger  = Color(red: 0.94, green: 0.36, blue: 0.40)
+    /// UDP 端口用另一个色相，和 TCP 的 accent 一眼能分开
+    static let udp     = Color(red: 0.55, green: 0.45, blue: 0.95)
 
     static let cardFill   = Color.primary.opacity(0.055)
     static let cardStroke = Color.primary.opacity(0.10)
@@ -117,14 +119,17 @@ struct CardBox<Content: View>: View {
 // MARK: - 小标签
 
 /// 端口胶囊。`conflict` 时整颗变红，标签前带警告符号。
+/// `udp` 时在端口后面缀一个 udp 小字，避免和同号 TCP 端口看混。
 struct PortChip: View {
     let port: Int
     var conflict: Bool = false
     var dimmed: Bool = false
+    var udp: Bool = false
 
     private var tint: Color {
         if conflict { return Palette.danger }
-        return dimmed ? Color.secondary : Palette.accent
+        if dimmed { return Color.secondary }
+        return udp ? Palette.udp : Palette.accent
     }
 
     var body: some View {

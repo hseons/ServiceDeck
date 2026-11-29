@@ -192,13 +192,51 @@ enum ProcessTable {
 // MARK: - 端口表
 
 enum PortTable {
-    /// pid -> 监听端口集合
-    static func listening() -> [Int: Set<Int>] {
-        let r = Shell.run(Bin.lsof, ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"])
-        guard r.ok || !r.out.isEmpty else { return [:] }
+
+    /// 一次扫描拿到的两种协议绑定
+    struct Bindings {
+        var tcp: [Int: Set<Int>] = [:]
+        var udp: [Int: Set<Int>] = [:]
+    }
+
+    /// TCP LISTEN 与 UDP 绑定并行查询。两条 lsof 各约 0.1–0.3 秒，
+    /// 串行会把扫描时间直接翻倍。
+    static func bindings() -> Bindings {
+        var out = Bindings()
+        let lock = NSLock()
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let m = parse(endpoints(["-nP", "-iTCP", "-sTCP:LISTEN"]))
+            lock.lock(); out.tcp = m; lock.unlock()
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let m = parse(endpoints(["-nP", "-iUDP"]), udp: true)
+            lock.lock(); out.udp = m; lock.unlock()
+            group.leave()
+        }
+
+        group.wait()
+        return out
+    }
+
+    static func endpoints(_ args: [String]) -> String {
+        Shell.run(Bin.lsof, args + ["-F", "pcn"]).out
+    }
+
+    /// 解析 `lsof -F pcn` 输出：p=pid，n=地址。
+    ///
+    /// UDP 额外过滤：只保留绑在通配地址（`*`、`0.0.0.0`、`[::]`）或回环地址上的
+    /// socket。客户端 socket 连出去之后会绑在具体出口 IP 上，不过滤的话
+    /// 每个浏览器标签页都会往端口池里丢几个高位随机端口。
+    static func parse(_ text: String, udp: Bool = false) -> [Int: Set<Int>] {
         var map: [Int: Set<Int>] = [:]
         var curPid: Int? = nil
-        for line in r.out.split(separator: "\n", omittingEmptySubsequences: true) {
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let s = String(line)
             guard let flag = s.first else { continue }
             let val = String(s.dropFirst())
@@ -206,19 +244,33 @@ enum PortTable {
             case "p":
                 curPid = Int(val)
             case "n":
-                guard let pid = curPid else { continue }
-                // 形如 *:7000  127.0.0.1:4318  [::1]:56350  *:*
-                if let colon = val.lastIndex(of: ":") {
-                    let portStr = String(val[val.index(after: colon)...])
-                    if let port = Int(portStr), port > 0 {
-                        map[pid, default: []].insert(port)
-                    }
-                }
+                guard let pid = curPid, let port = portOf(val) else { continue }
+                if udp && !isBoundAddress(val) { continue }
+                map[pid, default: []].insert(port)
             default:
                 break
             }
         }
         return map
+    }
+
+    /// 从 `*:7000` / `127.0.0.1:53` / `[::1]:56350` / `a:1->b:2` 里取本端端口
+    static func portOf(_ name: String) -> Int? {
+        let local = name.components(separatedBy: "->").first ?? name
+        guard let colon = local.lastIndex(of: ":") else { return nil }
+        guard let port = Int(local[local.index(after: colon)...]), port > 0 else { return nil }
+        return port
+    }
+
+    /// UDP 的「绑定」判断：通配或回环地址算服务端绑定，具体出口地址算客户端连接
+    static func isBoundAddress(_ name: String) -> Bool {
+        let local = name.components(separatedBy: "->").first ?? name
+        guard let colon = local.lastIndex(of: ":") else { return false }
+        let host = String(local[local.startIndex..<colon])
+        if host.isEmpty || host == "*" || host == "0.0.0.0" || host == "[::]" || host == "::" {
+            return true
+        }
+        return host.hasPrefix("127.") || host == "[::1]" || host == "::1"
     }
 }
 

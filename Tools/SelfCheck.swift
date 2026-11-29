@@ -19,9 +19,10 @@ struct SelfCheck {
         }
     }
 
-    func makeItem(key: String, ports: [Int] = [], configPorts: [Int] = [], state: ServiceState = .running) -> ServiceItem {
+    func makeItem(key: String, ports: [Int] = [], udpPorts: [Int] = [],
+                  configPorts: [Int] = [], state: ServiceState = .running) -> ServiceItem {
         ServiceItem(id: "test|\(key)", key: key, displayName: key, kind: .launchAgent, state: state,
-                    ports: ports, configPorts: configPorts)
+                    ports: ports, udpPorts: udpPorts, configPorts: configPorts)
     }
 
     // MARK: - 1. 端口冲突判定
@@ -51,6 +52,35 @@ struct SelfCheck {
     check("三个服务抢同一端口 → 全部标记", decorated.allSatisfy { $0.conflictPorts == [7000] })
 
     check("空列表不崩", Annotator.decorate([]).isEmpty)
+
+    // TCP 与 UDP 分池：同一个端口号是两件独立的事
+    let t1 = makeItem(key: "t1", ports: [8795])
+    let u1 = makeItem(key: "u1", udpPorts: [8795])
+    decorated = Annotator.decorate([t1, u1])
+    check("TCP 与 UDP 同号端口不算冲突", decorated.allSatisfy { !$0.hasPortConflict })
+
+    let u2 = makeItem(key: "u2", udpPorts: [5353])
+    let u3 = makeItem(key: "u3", configPorts: [5353])
+    decorated = Annotator.decorate([u2, u3])
+    check("UDP 绑定 + 配置声明同端口 → UDP 冲突",
+          decorated[0].conflictUDPPorts == [5353] && decorated[0].conflictPorts.isEmpty,
+          "\(decorated[0].conflictPorts) / \(decorated[0].conflictUDPPorts)")
+    check("声明方也标 UDP 冲突", decorated[1].conflictUDPPorts == [5353])
+    check("UDP 冲突让 needsAttention 为真", decorated[0].needsAttention)
+    check("冲突标签区分协议", decorated[0].conflictLabels == ["5353/udp"], "\(decorated[0].conflictLabels)")
+
+    let u4 = makeItem(key: "u4", udpPorts: [5353])
+    decorated = Annotator.decorate([u2, u4])
+    check("两个进程绑同一个 UDP 端口 → 都标", decorated.allSatisfy { $0.conflictUDPPorts == [5353] })
+
+    // 端口表解析
+    let parsedTCP = PortTable.parse("p123\nn*:7000\nn127.0.0.1:53\nn*:*\n")
+    check("解析 TCP 地址取到端口", parsedTCP[123] == [7000, 53], "\(parsedTCP)")
+    let parsedUDP = PortTable.parse("p1\nn*:5353\nn192.168.1.5:53124\nn*:*\n", udp: true)
+    check("UDP 只收通配/回环绑定，过滤客户端 socket", parsedUDP[1] == [5353], "\(parsedUDP)")
+    check("本端端口从 a:1->b:2 里取", PortTable.portOf("[::1]:1->[::1]:2") == 1)
+    check("绑定地址判断认回环、排除出口 IP",
+          PortTable.isBoundAddress("127.0.0.1:53") && !PortTable.isBoundAddress("10.0.0.2:53124"))
 
     // MARK: - 2. 派生字段
 
@@ -171,6 +201,78 @@ struct SelfCheck {
     let capped = Discovery.childProcesses(of: 1, table: table, children: kids, maxCount: 1)
     check("maxCount 限制条数", capped.count == 1, "\(capped.count)")
 
+    // MARK: - 4.6 事件历史
+
+    print("\n[4.6] 事件历史")
+
+    let evRunning = makeItem(key: "ev1", ports: [7001], state: .running)
+    var evStopped = evRunning
+    evStopped.state = .stopped
+    evStopped.pid = nil
+    evStopped.lastExit = 3
+    let evSnapshot = [evRunning.id: EventBuilder.Snapshot(evRunning)]
+
+    var generated = EventBuilder.events(previous: [:], current: [evRunning], controlledAt: [:])
+    check("首次扫描只建基线，不凭空造事件", generated.isEmpty, "\(generated.count) 条")
+
+    generated = EventBuilder.events(previous: evSnapshot, current: [evStopped], controlledAt: [:])
+    check("运行 → 退出码非 0 记 exit",
+          generated.count == 1 && generated[0].kind == .exit && generated[0].exitCode == 3,
+          "\(generated.map { $0.kind })")
+    check("exit 计入异常次数", generated.first?.isAbnormal == true)
+
+    var evClean = evStopped
+    evClean.lastExit = 0
+    generated = EventBuilder.events(previous: evSnapshot, current: [evClean], controlledAt: [:])
+    check("退出码 0 记 stop", generated.first?.kind == .stop)
+    check("正常停止不算异常", generated.first?.isAbnormal == false)
+
+    var evRestarted = evRunning
+    evRestarted.pid = 9999
+    generated = EventBuilder.events(previous: evSnapshot, current: [evRestarted], controlledAt: [:])
+    check("PID 变化记 restart", generated.first?.kind == .restart, "\(generated.map { $0.kind })")
+    check("restart 带 PID 变化说明", generated.first?.note.contains("→") == true, generated.first?.note ?? "nil")
+
+    generated = EventBuilder.events(previous: evSnapshot, current: [evStopped],
+                                    controlledAt: [evRunning.id: Date()])
+    check("本应用刚操作过 → causedByApp", generated.first?.causedByApp == true)
+    check("本应用操作引起的变化不计异常", generated.first?.isAbnormal == false)
+
+    let evBackRunning = EventBuilder.events(
+        previous: [evStopped.id: EventBuilder.Snapshot(evStopped)],
+        current: [evRunning], controlledAt: [:])
+    check("停止 → 运行记 start", evBackRunning.first?.kind == .start)
+
+    // 存储层：写临时目录，不碰用户真实历史
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("servicedeck-events-\(UUID().uuidString)", isDirectory: true)
+    let evStore = EventStore(directory: tmpDir)
+    let evNow = Date()
+    evStore.record([
+        ServiceEvent(date: evNow.addingTimeInterval(-10), serviceID: "svc", serviceName: "svc",
+                     kind: .exit, exitCode: 1),
+        ServiceEvent(date: evNow.addingTimeInterval(-5), serviceID: "svc", serviceName: "svc", kind: .start),
+        ServiceEvent(date: evNow.addingTimeInterval(-1), serviceID: "svc", serviceName: "svc",
+                     kind: .exit, exitCode: 2, causedByApp: true)
+    ])
+    evStore.flush()
+    check("事件写入后能读回", evStore.recent(for: "svc", limit: 10).count == 3,
+          "\(evStore.recent(for: "svc", limit: 10).count)")
+    check("recent 按时间正序，最新在最后", evStore.recent(for: "svc", limit: 1).first?.exitCode == 2)
+    check("24h 异常次数排除本应用操作", evStore.abnormalCount24h("svc") == 1,
+          "\(evStore.abnormalCount24h("svc"))")
+    check("总条数不受最近 20 条缓存影响", evStore.totalCount(for: "svc") == 3,
+          "\(evStore.totalCount(for: "svc"))")
+
+    let evFile = tmpDir.appendingPathComponent("events.jsonl")
+    let evLines = (try? String(contentsOf: evFile, encoding: .utf8))?
+        .split(separator: "\n").filter { !$0.isEmpty }.count ?? 0
+    check("按 JSONL 一行一条落盘", evLines == 3, "\(evLines) 行")
+
+    let evReopened = EventStore(directory: tmpDir)
+    check("新实例能从磁盘恢复历史", evReopened.recent(for: "svc", limit: 10).count == 3)
+    try? FileManager.default.removeItem(at: tmpDir)
+
     // MARK: - 5. 真实扫描
 
     print("\n[5] 真实扫描 + 注入")
@@ -189,14 +291,23 @@ struct SelfCheck {
         print("        - \(item.key)  [\(why)]")
     }
 
-    // 手工复核：冲突端口集合应等于「被两个以上服务碰过的端口」
-    var owners: [Int: Set<String>] = [:]
+    // 手工复核：冲突集合应等于「被两个以上服务碰过的端口」，TCP / UDP 分开算
+    var tcpOwners: [Int: Set<String>] = [:]
+    var udpOwners: [Int: Set<String>] = [:]
     for item in scan.items {
-        for p in Set(item.ports + item.configPorts) { owners[p, default: []].insert(item.key) }
+        for p in Set(item.ports + item.configPorts) { tcpOwners[p, default: []].insert(item.key) }
+        for p in Set(item.udpPorts + item.configPorts) { udpOwners[p, default: []].insert(item.key) }
     }
-    let expected = Set(owners.filter { $0.value.count > 1 }.keys)
-    let actual = Set(live.flatMap { $0.conflictPorts })
-    check("冲突端口集合与手工统计一致", expected == actual, "期望 \(expected.sorted()) 实际 \(actual.sorted())")
+    let expectedTCP = Set(tcpOwners.filter { $0.value.count > 1 }.keys)
+    let expectedUDP = Set(udpOwners.filter { $0.value.count > 1 }.keys)
+    let actualTCP = Set(live.flatMap { $0.conflictPorts })
+    let actualUDP = Set(live.flatMap { $0.conflictUDPPorts })
+    check("TCP 冲突端口集合与手工统计一致", expectedTCP == actualTCP,
+          "期望 \(expectedTCP.sorted()) 实际 \(actualTCP.sorted())")
+    check("UDP 冲突端口集合与手工统计一致", expectedUDP == actualUDP,
+          "期望 \(expectedUDP.sorted()) 实际 \(actualUDP.sorted())")
+    let udpBound = live.filter { !$0.udpPorts.isEmpty }.count
+    print("  info  有 UDP 绑定的条目 \(udpBound) 个")
     check("每条 item 的 id 唯一", Set(live.map { $0.id }).count == live.count)
 
     // MARK: - 结果

@@ -113,6 +113,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    /// 事件是异步追加的，退出前等队列排空，避免最后一条变化丢掉
+    func applicationWillTerminate(_ notification: Notification) {
+        EventStore.shared.flush()
+    }
+
     /// 关窗后点 Dock 图标 / 重新激活时，把主窗口找回来
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {

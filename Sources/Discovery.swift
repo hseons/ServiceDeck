@@ -32,10 +32,12 @@ enum Discovery {
         let listed = launchctlList()
         // 2. 被 disable 的 label
         let disabled = disabledLabels()
-        // 3. 进程树 + 端口
+        // 3. 进程树 + 端口（TCP LISTEN 与 UDP 绑定并行查）
         let procs = ProcessTable.snapshot()
         let children = ProcessTable.childrenMap(procs)
-        let portsByPid = PortTable.listening()
+        let bindings = PortTable.bindings()
+        let tcpPortsByPid = bindings.tcp
+        let udpPortsByPid = bindings.udp
 
         var items: [ServiceItem] = []
         var coveredPids: Set<Int> = []
@@ -103,15 +105,21 @@ enum Discovery {
                 // 端口：实际监听端口（进程及后代）与「配置里声明的端口」分开记，
                 // 避免未运行的服务把别人正在用的端口显示成自己的。
                 var listening = Set<Int>()
+                var udpBound = Set<Int>()
                 if let pid {
                     let pids = ProcessTable.descendants(of: pid, table: procs, children: children)
-                    for p in pids { listening.formUnion(portsByPid[p] ?? []) }
+                    for p in pids {
+                        listening.formUnion(tcpPortsByPid[p] ?? [])
+                        udpBound.formUnion(udpPortsByPid[p] ?? [])
+                    }
                 }
                 item.ports = listening.sorted()
+                item.udpPorts = udpBound.sorted()
                 if let pid {
                     item.childProcesses = childProcesses(of: pid, table: procs, children: children)
                 }
-                item.configPorts = declaredPorts(item.arguments + [item.program ?? ""]).subtracting(listening).sorted()
+                item.configPorts = declaredPorts(item.arguments + [item.program ?? ""])
+                    .subtracting(listening.union(udpBound)).sorted()
                 items.append(item)
             }
         }
@@ -146,8 +154,13 @@ enum Discovery {
             if let pid = listed.pid {
                 let pids = ProcessTable.descendants(of: pid, table: procs, children: children)
                 var ports = Set<Int>()
-                for p in pids { ports.formUnion(portsByPid[p] ?? []) }
+                var udp = Set<Int>()
+                for p in pids {
+                    ports.formUnion(tcpPortsByPid[p] ?? [])
+                    udp.formUnion(udpPortsByPid[p] ?? [])
+                }
                 item.ports = ports.sorted()
+                item.udpPorts = udp.sorted()
                 if let ep = ProcessTable.executablePath(pid: pid) { item.program = ep }
                 item.childProcesses = childProcesses(of: pid, table: procs, children: children)
             }
@@ -155,8 +168,11 @@ enum Discovery {
             items.append(item)
         }
 
-        // 6. 没有被任何 launchd 服务覆盖的监听进程
-        for (pid, ports) in portsByPid {
+        // 6. 没有被任何 launchd 服务覆盖的监听进程（TCP + UDP）
+        var candidatePids = Set(tcpPortsByPid.keys)
+        candidatePids.formUnion(udpPortsByPid.keys)
+
+        for pid in candidatePids {
             guard !coveredPids.contains(pid) else { continue }
             guard let info = procs[pid] else { continue }
             // 已被某个运行中服务当作子进程覆盖的，也算覆盖
@@ -171,8 +187,9 @@ enum Discovery {
             if coveredByService { continue }
             if !includeSystem && isSystemProcess(info) { continue }
             // 端口全在忽略清单里的跳过
-            let filtered = ports.filter { !ignorePorts.contains($0) }
-            if filtered.isEmpty { continue }
+            let tcp = (tcpPortsByPid[pid] ?? []).filter { !ignorePorts.contains($0) }
+            let udp = (udpPortsByPid[pid] ?? []).filter { !ignorePorts.contains($0) }
+            if tcp.isEmpty && udp.isEmpty { continue }
 
             let execPath = ProcessTable.executablePath(pid: pid) ?? info.command
             var name = URL(fileURLWithPath: execPath).lastPathComponent
@@ -187,7 +204,8 @@ enum Discovery {
             item.pid = pid
             item.program = execPath
             item.commandLine = info.args.isEmpty ? execPath : info.args
-            item.ports = filtered.sorted()
+            item.ports = tcp.sorted()
+            item.udpPorts = udp.sorted()
             items.append(item)
         }
 

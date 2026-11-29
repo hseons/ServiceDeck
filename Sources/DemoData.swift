@@ -37,6 +37,7 @@ enum DemoData {
             keepAlive: true,
             workingDirectory: "/Users/demo/apps/api",
             ports: [8080],
+            udpPorts: [5353],
             alias: "订单 API",
             note: "对外接口，改端口前先看 nginx 转发规则",
             conflictPorts: [8080],
@@ -65,6 +66,7 @@ enum DemoData {
             runAtLoad: true,
             keepAlive: true,
             ports: [9091],
+            udpPorts: [9090],
             alias: "实时网关"
         ),
 
@@ -82,7 +84,8 @@ enum DemoData {
             stdoutPath: "/Users/demo/Library/Logs/studio/worker.log",
             runAtLoad: true,
             keepAlive: true,
-            note: "上次重启退过 1，现在跑着，不用管"
+            udpPorts: [5044],
+            note: "上次重启退过 1，现在跑着，不用管；日志走 UDP 转发"
         ),
 
         ServiceItem(
@@ -139,7 +142,9 @@ enum DemoData {
             plistPath: "/Users/demo/Library/LaunchAgents/dev.studio.docs.plist",
             program: "/opt/homebrew/bin/node",
             arguments: ["/Users/demo/apps/docs/serve.js"],
-            runAtLoad: false
+            runAtLoad: false,
+            configPorts: [5044],
+            conflictUDPPorts: [5044]
         ),
 
         ServiceItem(
@@ -157,6 +162,7 @@ enum DemoData {
             runAtLoad: true,
             keepAlive: true,
             ports: [9100],
+            udpPorts: [8125],
             user: "root",
             alias: "指标采集"
         ),
@@ -245,6 +251,41 @@ enum DemoData {
     [08:33:19] cache warm-up complete (1284 keys)
     [08:33:41] GET  /api/orders?status=open 200 9ms
     """
+
+    /// 演示用事件历史。时间按「相对现在」算，截图永远看起来是新鲜的；
+    /// 只进内存（EventStore.seedDemo），不写进真实的 events.jsonl。
+    static let events: [ServiceEvent] = {
+        let now = Date()
+        func e(_ sid: String, _ name: String, _ kind: EventKind, ago: TimeInterval,
+               code: Int? = nil, note: String = "", byApp: Bool = false) -> ServiceEvent {
+            ServiceEvent(date: now.addingTimeInterval(-ago), serviceID: sid, serviceName: name,
+                         kind: kind, exitCode: code, note: note, causedByApp: byApp)
+        }
+        let api = "launchAgent|dev.studio.api"
+        let worker = "launchAgent|dev.studio.worker"
+        let scheduler = "launchAgent|dev.studio.scheduler"
+        let legacy = "launchAgent|dev.studio.legacy-api"
+
+        return [
+            e(api, "订单 API", .start, ago: 18_400),
+            e(api, "订单 API", .exit, ago: 14_200, code: 1, note: "进程结束"),
+            e(api, "订单 API", .restart, ago: 14_180, note: "PID 4099 → 4211"),
+            e(api, "订单 API", .exit, ago: 9_300, code: 1, note: "进程结束"),
+            e(api, "订单 API", .restart, ago: 9_280, note: "PID 4150 → 4211"),
+
+            e(worker, "worker", .exit, ago: 25_800, code: 1, note: "进程结束"),
+            e(worker, "worker", .restart, ago: 25_780, note: "PID 4190 → 4250"),
+            e(worker, "worker", .exit, ago: 7_500, code: 1, note: "进程结束"),
+            e(worker, "worker", .restart, ago: 7_480, note: "PID 4221 → 4250"),
+            e(worker, "worker", .exit, ago: 2_400, code: 1, note: "进程结束"),
+            e(worker, "worker", .restart, ago: 2_380, note: "PID 4244 → 4250"),
+
+            e(scheduler, "scheduler", .exit, ago: 32_400, code: 2, note: "进程结束"),
+            e(scheduler, "scheduler", .stop, ago: 30_000),
+
+            e(legacy, "legacy-api", .stop, ago: 1_800, byApp: true)
+        ].sorted { $0.date < $1.date }
+    }()
 }
 
 #endif
