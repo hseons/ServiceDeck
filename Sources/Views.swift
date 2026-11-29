@@ -160,7 +160,10 @@ struct ServiceListPane: View {
                                             .padding(.horizontal, 4)
                                     )
                                     .contentShape(Rectangle())
-                                    .onTapGesture { store.selectedID = item.id }
+                                    .onTapGesture {
+                                        if store.selecting { store.toggleChecked(item.id) }
+                                        else { store.selectedID = item.id }
+                                    }
                                     .contextMenu { rowMenu(item) }
                             }
                             Divider().opacity(0.35).padding(.top, 2)
@@ -197,6 +200,12 @@ struct ServiceListPane: View {
                 .toggleStyle(.button)
                 .help("仅显示运行中")
 
+                Toggle(isOn: $store.selecting) {
+                    Image(systemName: store.selecting ? "checklist.checked" : "checklist")
+                }
+                .toggleStyle(.button)
+                .help("多选批量操作")
+
                 Menu {
                     Picker("排序", selection: $store.sort) {
                         ForEach(ServiceSort.allCases, id: \.self) { s in
@@ -210,6 +219,16 @@ struct ServiceListPane: View {
                         get: { store.launchAtLogin },
                         set: { store.setLaunchAtLogin($0) }
                     ))
+                    Toggle("服务退出时提醒", isOn: $store.notifyOnExit)
+                        .onAppear { store.refreshNotifyStatus() }
+                    if store.notifyOnExit && !store.notifyStatus.isEmpty {
+                        Text("通知授权：\(store.notifyStatus)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                        if store.notifyStatus.contains("拒绝") {
+                            Button("打开系统设置") { Notifier.openSettings() }
+                        }
+                    }
                     Divider()
                     Button("复制当前列表为 Markdown") {
                         let md = store.markdownExport()
@@ -240,6 +259,43 @@ struct ServiceListPane: View {
                 .help("立即刷新")
             }
         }
+        .overlay(alignment: .bottom) {
+            if store.selecting {
+                batchBar
+            }
+        }
+    }
+
+    /// 多选模式下的浮动操作条
+    private var batchBar: some View {
+        HStack(spacing: 8) {
+            Text("已选 \(store.checkedIDs.count) 项")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Button(store.checkedIDs.count == store.visibleItems.count ? "清空" : "全选") {
+                store.selectAllVisible()
+            }
+            .buttonStyle(SoftCapsuleStyle(tint: Palette.accent))
+            Divider().frame(height: 15)
+            Button("启动") { store.performBatch(.start) }
+                .buttonStyle(SoftCapsuleStyle(tint: Palette.running))
+                .disabled(store.checkedIDs.isEmpty)
+            Button("停止") { store.performBatch(.stop) }
+                .buttonStyle(SoftCapsuleStyle(tint: Palette.danger))
+                .disabled(store.checkedIDs.isEmpty)
+            Button("重启") { store.performBatch(.restart) }
+                .buttonStyle(SoftCapsuleStyle(tint: Palette.accent))
+                .disabled(store.checkedIDs.isEmpty)
+            Divider().frame(height: 15)
+            Button("完成") { store.selecting = false }
+                .buttonStyle(SoftCapsuleStyle(tint: Color.secondary))
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+        .padding(.bottom, 14)
     }
 }
 
@@ -254,6 +310,12 @@ struct ServiceRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
+            if store.selecting {
+                Image(systemName: store.checkedIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(store.checkedIDs.contains(item.id) ? Palette.accent : Color.secondary.opacity(0.4))
+            }
+
             // 左侧状态条：比小圆点更容易一眼扫到
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                 .fill(item.state.tint.opacity(item.isRunning ? 0.9 : 0.35))
@@ -349,9 +411,10 @@ struct ServiceRow: View {
         .padding(.vertical, 3)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        // macOS 上 List row 里放了 Button 之后，NSTableView 不再把点击转成行选择，
-        // 表现为「点行没反应、只能用方向键」。这里手动补一次选中。
-        .simultaneousGesture(TapGesture().onEnded { store.selectedID = item.id })
+        // 注意：行点击由外层的 onTapGesture 统一处理。
+        // 这里不能再挂一个「选中/toggle」的手势 —— 两个手势都会触发，
+        // 多选模式下等于 toggle 两次，表现为「点了没反应」。
+        
     }
 
     @ViewBuilder
@@ -486,6 +549,7 @@ struct DetailPane: View {
                 }
 
                 identity(item)
+                if item.pid != nil { processes(item) }
                 definition(item)
                 annotationEditor(item)
                 logSection(item)
@@ -645,6 +709,67 @@ struct DetailPane: View {
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Palette.danger)
                     }
+                }
+            }
+        }
+    }
+
+    /// 进程树：launchd 服务经常只是一个壳，真正干活的是它拉起的 node/python 子进程
+    private func processes(_ item: ServiceItem) -> some View {
+        CardBox("进程", accessory: item.childProcesses.isEmpty ? nil
+                : AnyView(Text("\(item.childProcesses.count) 个子进程")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary))) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let pid = item.pid {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 4))
+                            .foregroundStyle(item.isRunning ? Palette.running : Color.secondary.opacity(0.5))
+                            .padding(.top, 5)
+                        Text("\(pid)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 46, alignment: .leading)
+                        Text(item.commandLine ?? item.detailProgram)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .textSelection(.enabled)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                }
+                ForEach(item.childProcesses) { child in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(String(repeating: "    ", count: max(0, child.depth - 1)) + "└")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.quaternary)
+                        Text("\(child.pid)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 46, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(child.name)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if child.command != child.name {
+                                Text(child.command)
+                                    .font(.system(size: 9, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 2)
+                }
+                if item.childProcesses.isEmpty && item.isRunning {
+                    Text("没有子进程")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 14)
                 }
             }
         }

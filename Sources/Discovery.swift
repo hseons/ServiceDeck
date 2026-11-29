@@ -108,6 +108,9 @@ enum Discovery {
                     for p in pids { listening.formUnion(portsByPid[p] ?? []) }
                 }
                 item.ports = listening.sorted()
+                if let pid {
+                    item.childProcesses = childProcesses(of: pid, table: procs, children: children)
+                }
                 item.configPorts = declaredPorts(item.arguments + [item.program ?? ""]).subtracting(listening).sorted()
                 items.append(item)
             }
@@ -146,6 +149,7 @@ enum Discovery {
                 for p in pids { ports.formUnion(portsByPid[p] ?? []) }
                 item.ports = ports.sorted()
                 if let ep = ProcessTable.executablePath(pid: pid) { item.program = ep }
+                item.childProcesses = childProcesses(of: pid, table: procs, children: children)
             }
             item.commandLine = "（已注册但 plist 已不存在，可能是残留条目）"
             items.append(item)
@@ -193,6 +197,32 @@ enum Discovery {
         }
 
         return ScanResult(items: items, notes: notes)
+    }
+
+    // MARK: 子进程树
+
+    /// 深度优先列出 root 的后代（不含自身）。限制层数与条数，避免个别服务
+    /// 拉起上百个 worker 时把详情面板撑爆。
+    static func childProcesses(of root: Int, table: [Int: ProcInfo], children: [Int: [Int]],
+                               maxDepth: Int = 4, maxCount: Int = 20) -> [ChildProc] {
+        var out: [ChildProc] = []
+        var queue: [(pid: Int, depth: Int)] = (children[root] ?? []).sorted().map { ($0, 1) }
+        var head = 0
+        while head < queue.count && out.count < maxCount {
+            let (pid, depth) = queue[head]
+            head += 1
+            guard let info = table[pid] else { continue }
+            let path = ProcessTable.executablePath(pid: pid)
+            var name = path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? info.command
+            if name.isEmpty || name == "." { name = info.command }
+            out.append(ChildProc(pid: pid, ppid: info.ppid, name: name,
+                                 command: info.args.isEmpty ? info.command : info.args,
+                                 depth: depth))
+            if depth < maxDepth {
+                queue.append(contentsOf: (children[pid] ?? []).sorted().map { ($0, depth + 1) })
+            }
+        }
+        return out
     }
 
     // MARK: launchctl list

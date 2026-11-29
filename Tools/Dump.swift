@@ -12,9 +12,9 @@ struct Dump {
         let dt = Date().timeIntervalSince(t0)
 
         print(String(format: "扫描耗时 %.2fs  共 %d 项\n", dt, r.items.count))
-        print(String(format: "%-13@ %-10@ %-6@ %-8@ %-44@ %@",
+        print(String(format: "%-13@ %-10@ %-6@ %-8@ %-4@ %-44@ %@",
                      "KIND" as NSString, "STATE" as NSString, "PID" as NSString,
-                     "PORTS" as NSString, "LABEL" as NSString, "LOG" as NSString))
+                     "PORTS" as NSString, "KIDS" as NSString, "LABEL" as NSString, "LOG" as NSString))
 
         let sorted = r.items.sorted {
             if $0.kind.rawValue != $1.kind.rawValue { return $0.kind.rawValue < $1.kind.rawValue }
@@ -23,11 +23,12 @@ struct Dump {
         for i in sorted {
             let ports = i.ports.isEmpty ? "-" : i.ports.map(String.init).joined(separator: ",")
             let pid = i.pid.map(String.init) ?? "-"
-            print(String(format: "%-13@ %-10@ %-6@ %-8@ %-44@ %@",
+            print(String(format: "%-13@ %-10@ %-6@ %-8@ %-4d %-44@ %@",
                          i.kind.rawValue as NSString,
                          i.state.rawValue as NSString,
                          pid as NSString,
                          ports as NSString,
+                         i.childProcesses.count,
                          i.displayName as NSString,
                          (i.logPath != nil ? "y" : "-") as NSString))
         }

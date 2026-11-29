@@ -127,6 +127,50 @@ struct SelfCheck {
     check("只在图形会话加载", xml.contains("<string>Aqua</string>"))
     check("路径中的特殊字符被转义", LoginItem.plist(for: "/tmp/a&b<c>.app").contains("/tmp/a&amp;b&lt;c&gt;.app"))
 
+    // MARK: - 4.5 批量聚合 / 通知节流 / 子进程树
+
+    print("\n[4.5] 批量操作与提醒")
+
+    let okR = ActionResult(ok: true, message: "", action: .start, target: "a")
+    let badR = ActionResult(ok: false, message: "boom", action: .start, target: "b")
+    var summary = BatchSummary.make([okR, okR, okR], action: .start)
+    check("全部成功 → ok", summary.ok && summary.message.contains("3 个服务已处理"), summary.message)
+    summary = BatchSummary.make([okR, badR], action: .stop)
+    check("部分失败 → 不 ok 且点名失败项",
+          !summary.ok && summary.message.contains("1 成功") && summary.message.contains("b"), summary.message)
+    summary = BatchSummary.make([badR, badR], action: .restart)
+    check("全部失败 → 文案为全部失败", !summary.ok && summary.message.contains("全部失败"), summary.message)
+    summary = BatchSummary.make([], action: .start)
+    check("空列表 → 不 ok", !summary.ok && summary.message.contains("没有"), summary.message)
+    summary = BatchSummary.make([badR, badR, badR, badR, badR], action: .start)
+    check("失败超过 3 个只点名 3 个并带计数", summary.message.contains("等 5 个"), summary.message)
+
+    var throttle = NotifyThrottle()
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    check("首次允许", throttle.allow("x", now: t0))
+    check("窗口内拒绝", !throttle.allow("x", now: t0.addingTimeInterval(60)))
+    check("不同 key 独立", throttle.allow("y", now: t0.addingTimeInterval(60)))
+    check("过窗口后允许", throttle.allow("x", now: t0.addingTimeInterval(601)))
+    throttle.reset("x")
+    check("reset 后可立即再发", throttle.allow("x", now: t0.addingTimeInterval(602)))
+
+    // 子进程树：构造 1 → 2 → 3 的链，验证深度与自身排除
+    var table: [Int: ProcInfo] = [:]
+    table[1] = ProcInfo(pid: 1, ppid: 0, command: "root", args: "root --serve")
+    table[2] = ProcInfo(pid: 2, ppid: 1, command: "child", args: "child -x")
+    table[3] = ProcInfo(pid: 3, ppid: 2, command: "grand", args: "grand")
+    table[4] = ProcInfo(pid: 4, ppid: 1, command: "sibling", args: "sibling")
+    let kids = ProcessTable.childrenMap(table)
+    let tree = Discovery.childProcesses(of: 1, table: table, children: kids)
+    check("子进程不含自身", !tree.contains { $0.pid == 1 })
+    check("子进程含两个直接子节点", tree.filter { $0.depth == 1 }.count == 2, "\(tree.map { ($0.pid, $0.depth) })")
+    check("孙进程深度为 2", tree.first { $0.pid == 3 }?.depth == 2)
+    check("子进程命令行为完整 args", tree.first { $0.pid == 2 }?.command == "child -x")
+    let shallow = Discovery.childProcesses(of: 1, table: table, children: kids, maxDepth: 1)
+    check("maxDepth 截断孙进程", !shallow.contains { $0.pid == 3 }, "\(shallow.map { $0.pid })")
+    let capped = Discovery.childProcesses(of: 1, table: table, children: kids, maxCount: 1)
+    check("maxCount 限制条数", capped.count == 1, "\(capped.count)")
+
     // MARK: - 5. 真实扫描
 
     print("\n[5] 真实扫描 + 注入")

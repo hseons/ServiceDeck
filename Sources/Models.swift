@@ -64,6 +64,17 @@ enum ServiceState: String, Codable {
 
 // MARK: - 单个服务条目
 
+/// 服务拉起的子进程。depth 从 1 开始，用于详情里做缩进。
+struct ChildProc: Hashable, Identifiable {
+    var pid: Int
+    var ppid: Int
+    var name: String
+    var command: String
+    var depth: Int
+
+    var id: Int { pid }
+}
+
 struct ServiceItem: Identifiable, Hashable {
     var id: String              // kind + "|" + key
     var key: String             // launchd label / brew 名 / pid:<pid>
@@ -101,6 +112,9 @@ struct ServiceItem: Identifiable, Hashable {
 
     // MARK: 端口冲突（同一端口被多个服务声明或占用）
     var conflictPorts: [Int] = []
+
+    // MARK: 子进程（launchd 服务拉起的进程树，深度优先）
+    var childProcesses: [ChildProc] = []
 
     // MARK: 派生
     var isRunning: Bool { state == .running }
@@ -200,4 +214,42 @@ struct ActionResult {
     var target: String
     /// 覆盖 toast 标题（默认是「动作 · 目标」）；用于不属于某个服务的操作
     var title: String? = nil
+}
+
+// MARK: - 批量操作结果聚合
+
+enum BatchSummary {
+    /// 把多次 ActionResult 合并成一条给 toast 用的结果。
+    static func make(_ results: [ActionResult], action: ServiceAction) -> ActionResult {
+        if results.isEmpty {
+            return ActionResult(ok: false, message: "没有可执行的服务", action: action,
+                                target: "批量", title: "批量操作")
+        }
+        let failed = results.filter { !$0.ok }
+        if failed.isEmpty {
+            return ActionResult(ok: true, message: "\(results.count) 个服务已处理", action: action,
+                                target: "批量", title: "批量操作")
+        }
+        let names = failed.prefix(3).map { $0.target }.joined(separator: "、")
+        let rest = failed.count > 3 ? " 等 \(failed.count) 个" : ""
+        let head = results.count == failed.count ? "全部失败" : "\(results.count - failed.count) 成功"
+        return ActionResult(ok: false, message: "\(head)，\(failed.count) 失败：\(names)\(rest)",
+                            action: action, target: "批量", title: "批量操作")
+    }
+}
+
+// MARK: - 通知节流
+
+/// 同一个服务短时间内反复退出（KeepAlive 抖动）只提醒一次，避免刷屏。
+struct NotifyThrottle {
+    private var lastSent: [String: Date] = [:]
+
+    mutating func allow(_ key: String, now: Date = Date(), interval: TimeInterval = 600) -> Bool {
+        if let last = lastSent[key], now.timeIntervalSince(last) < interval { return false }
+        lastSent[key] = now
+        return true
+    }
+
+    mutating func reset(_ key: String) { lastSent.removeValue(forKey: key) }
+    mutating func resetAll() { lastSent.removeAll() }
 }

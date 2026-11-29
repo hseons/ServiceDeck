@@ -39,7 +39,15 @@ enum DemoData {
             ports: [8080],
             alias: "订单 API",
             note: "对外接口，改端口前先看 nginx 转发规则",
-            conflictPorts: [8080]
+            conflictPorts: [8080],
+            childProcesses: [
+                ChildProc(pid: 4218, ppid: 4211, name: "node",
+                          command: "/opt/homebrew/bin/node /Users/demo/apps/api/dist/worker.js",
+                          depth: 1),
+                ChildProc(pid: 4225, ppid: 4218, name: "esbuild",
+                          command: "/Users/demo/apps/api/node_modules/.bin/esbuild --service=0.19",
+                          depth: 2)
+            ]
         ),
 
         ServiceItem(

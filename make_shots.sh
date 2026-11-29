@@ -45,7 +45,8 @@ shoot() {
   osascript -e 'tell application "System Events" to tell process "ServiceDeck" to set frontmost to true' >/dev/null 2>&1 || true
   sleep 1.2
   local wid
-  wid=$(/tmp/wid 2>/dev/null | head -1 | cut -d' ' -f1)
+  # 只认主窗口：演示版会同时注册 tooltip / 菜单栏面板这类小窗口
+  wid=$(/tmp/wid 2>/dev/null | awk '$4 > 800 {print $1; exit}')
   if [ -z "$wid" ]; then echo "找不到窗口"; exit 1; fi
   screencapture -o -l "$wid" "$out"
   pkill -f "ServiceDeckDemo.app/Contents/MacOS/ServiceDeck" 2>/dev/null || true
@@ -54,7 +55,7 @@ shoot() {
 
 mkdir -p docs
 shoot dark docs/main-window.png
-shoot light docs/main-window-light.png
+SD_BATCH=1 shoot dark docs/batch-mode.png
 
 echo "==> 恢复正式版"
 open build/ServiceDeck.app
