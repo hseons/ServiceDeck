@@ -134,6 +134,8 @@ swiftc -load-plugin-library \
 
 `selfcheck` 额外链接了 `Sources/Events.swift` 和 `-framework Combine`：事件存储用 `ObservableObject` 暴露 revision。其余命令行工具不需要事件层，别顺手加进 `CORE`。
 
+`storecheck` 是唯一需要 `-D DEMO` 的命令行产物：它驱动的是真实的 `ServiceStore`，靠 `DemoData` 的 13 条演示数据跑标签链路。所以它不能只带 `CORE`，得把 `Sources/*.swift` 里除 `main.swift` 之外的都编进去（`main.swift` 里有 `@main`，带进来就撞）。
+
 **`@main`**。`Sources/main.swift` 里有 `@main struct ServiceDeckApp`，只要模块里存在任何顶层代码（哪怕注释掉的片段残留），就会报 `'main' attribute cannot be used in a module that contains top-level code`。必须加 `-parse-as-library`。
 
 ## 行选择不能用 List(selection:)
@@ -193,9 +195,45 @@ while process.isRunning && Date() < deadline {
 {
   "com.mumu.wbjb.guard": {
     "alias": "工作助手守护",
-    "note": "退出会导致自动化任务掉线"
+    "note": "退出会导致自动化任务掉线",
+    "tags": ["后端", "项目 A"]
   }
 }
 ```
 
-`AnnotationStore` 是单例，用独立 `DispatchQueue` 串行化读写，写入走 `Data.write(options: .atomic)`。别名的 alias 和 note 都为空时视为删除，不会留空对象。
+`AnnotationStore` 是单例，用独立 `DispatchQueue` 串行化读写，写入走 `Data.write(options: .atomic)`。alias、note 都为空**且没有标签**时视为删除，不会留空对象。
+
+### tags 的兼容与迁移
+
+`tags` 是 1.5.0 加的。合成的 `Decodable` 不会用属性默认值——缺字段直接 `keyNotFound`，会让整份旧文件读不出来。所以 `Annotation` 手写了 `init(from:)`，用 `decodeIfPresent` 兜底成空数组。这条有专门的迁移测试（`selfcheck` 的 `[3.5]`）。
+
+标签名统一走 `TagName.normalize`（压空白）+ `TagName.key`（lowercased）比较，所以「后端」和「 后端 」是同一个标签，大小写不同的也不会有两份。
+
+### 标签不是一张独立的表
+
+标注文件里没有「标签表」，标签集合由每个条目上的 `tags` 数组推导（`TagOps.stats`）。这带来两个设计后果：
+
+1. **删除必须穿透所有条目**。`TagOps.delete` 从每个条目上摘掉该标签，条目因此变空就整条删掉——否则会留下 `{"tags": []}` 这种空对象。
+2. **孤儿标签只能从文件推导**。服务卸载后标注还留着，如果标签清单只从扫描结果生成，这个标签就永远看不见、也删不掉。所以 `stats` 从**标注文件**取标签集合，用扫描结果算 `count`，剩下的算 `orphanCount`。
+
+反过来，新建的空标签磁盘上还没有，只能先放在 `ServiceStore.draftTags` 里活着；打完第一个服务后由文件接管，`reloadTags()` 会把它从草稿里摘掉。
+
+改名/删除一次会动很多条目，逐条 `set` 等于反复重写同一个文件，所以 `AnnotationStore` 加了 `replaceAll(_:)` 一次落盘。
+
+### 演示构建必须隔离标注文件
+
+`make_shots.sh` 用 `-D DEMO` 编译的演示版截图，演示条目的 key 是 `dev.studio.api`、`Homebrew|postgresql@16` 这类——和真机上真实的 label 长得一样。1.5.0 之前，只要在演示窗口里打一个标签，`AnnotationStore.shared` 就会把虚构标签写进用户真正的 `annotations.json`。
+
+现在 `AnnotationStore.prepareIsolatedStorage(at:)` 可以在 `shared` 首次访问前改掉存储目录，演示模式（`ServiceStore.init` 的 `DemoMode.isActive` 分支）把它指到 `FileManager.default.temporaryDirectory/ServiceDeckDemo`。`build/storecheck` 用的是同一套隔离。
+
+注意 `loadDemo()` 还得把演示标注**真的写进**那个临时文件（`replaceAll(seeded)`），不能只在内存里造 `tagStats`：否则用户第一次打标签时 `commitTagChange` 走 `reloadTags()` 从空文件重算，侧栏标签会当场塌成一条。
+
+### 标签视图与来源筛选的关系
+
+侧栏的 `SideSection` 有三个成员：`.services(KindFilter)`、`.events`、`.tag(String)`。标签视图是跨来源的，因此 `visibleItems` 在 `activeTag != nil` 时**不应用** `KindFilter`——否则「标签 + 上一次点的来源」会变成交集，用户点开标签只看到一行。搜索和「仅显示运行中」仍然生效。
+
+### 整表回贴，不是逐条 apply
+
+标签改动后的内存同步走 `TagOps.applied(_:to:)`，按 items 全量覆盖（表里没有的 key 视为无标注），而不是 `for (key, a) in result.map { apply(a, to: key) }`。
+
+原因是删除标签时，只挂着这一个标签的条目会整条从 map 里消失。遍历 map 就漏掉它，内存里那条会一直留着已经不存在的标签——侧栏已经没有这个标签了，行上却还带着。这个 bug 是 `build/storecheck` 抓出来的。

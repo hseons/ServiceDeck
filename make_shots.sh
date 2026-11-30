@@ -13,6 +13,16 @@ for p in \
   [ -f "$p" ] && { PLUGIN="-load-plugin-library $p"; break; }
 done
 
+# 锁屏时 screencapture 只会拿到一屏纯色（窗口截图直接报 could not create image
+# from window），照出来的图是黑的。这种情况直接说清楚，别产出黑图覆盖 docs/。
+# 注意：不能写成 `ioreg | tr | grep -q` —— grep -q 提前退出会让 ioreg 收到
+# SIGPIPE，配合 set -o pipefail 整条管道判失败，守卫会静默失效。
+IOREG_DUMP="$(ioreg -n Root -d1 | tr ',' '\n')"
+if [[ "$IOREG_DUMP" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
+  echo "屏幕已锁定，screencapture 拿不到窗口内容。先解锁再跑这个脚本。" >&2
+  exit 1
+fi
+
 echo "==> 编译演示版"
 mkdir -p build
 # shellcheck disable=SC2086
@@ -61,6 +71,7 @@ shoot dark docs/main-window.png
 SD_BATCH=1 shoot dark docs/batch-mode.png
 SD_SECTION=events shoot dark docs/events.png
 SD_SECTION=events SD_EVENT_FILTER=abnormal shoot dark docs/events-filtered.png
+SD_TAG=后端 shoot dark docs/tags.png
 
 echo "==> 恢复正式版"
 open build/ServiceDeck.app

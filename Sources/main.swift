@@ -143,7 +143,7 @@ struct MainView: View {
         } detail: {
             switch store.section {
             case .events: EventsPane()
-            case .services: ServiceListPane()
+            case .services, .tag: ServiceListPane()
             }
         }
         .inspector(isPresented: $showInspector) {

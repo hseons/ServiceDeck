@@ -21,11 +21,12 @@ final class ServiceStore: ObservableObject {
     @Published var showSystemItems: Bool = false { didSet { if oldValue != showSystemItems { refresh() } } }
     @Published var sort: ServiceSort = .state
 
-    /// 侧栏当前分区。服务列表的七个视图和「事件」共用一个 List，
-    /// selection 必须带 tag，所以两者合成一个 Hashable 值。
+    /// 侧栏当前分区。服务列表的七个视图、「事件」和每个标签共用一个 List，
+    /// selection 必须带 tag，所以三者合成一个 Hashable 值。
     enum SideSection: Hashable {
         case services(KindFilter)
         case events
+        case tag(String)
     }
     @Published var section: SideSection = .services(.all)
     /// 全局事件视图的筛选条件（搜索框也绑在这里，切走再回来还在）
@@ -34,6 +35,12 @@ final class ServiceStore: ObservableObject {
     func open(_ target: SideSection) {
         section = target
         if case .services(let f) = target, filter != f { filter = f }
+    }
+
+    /// 当前正在看哪个标签（标签视图才非 nil）
+    var activeTag: String? {
+        if case .tag(let name) = section { return name }
+        return nil
     }
 
     /// 从事件行跳到服务详情：先切回「全部」，避免当前筛选把目标藏起来
@@ -98,6 +105,12 @@ final class ServiceStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] rev in self?.eventTick = rev }
         if DemoMode.isActive {
+            // 演示条目名（dev.studio.api 之类）和真机上的 label 长得一样，
+            // 只要在演示窗口里打一个标签就会写进用户真实的 annotations.json。
+            // 演示数据不许落在用户文件上：先把它指到临时目录再装载。
+            AnnotationStore.prepareIsolatedStorage(
+                at: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("ServiceDeckDemo", isDirectory: true))
             loadDemo()
             return
         }
@@ -121,6 +134,16 @@ final class ServiceStore: ObservableObject {
         events.seedDemo(DemoData.events)
         lastSnapshots = Dictionary(items.map { ($0.id, EventBuilder.Snapshot($0)) },
                                    uniquingKeysWith: { a, _ in a })
+        // 演示标签进「演示专用的临时标注文件」，不碰用户的 annotations.json；
+        // 但也必须真的落到某个文件里，否则第一次打标签后 reloadTags() 从空文件
+        // 重算，侧栏标签会当场塌成一条。
+        var seeded: [String: Annotation] = [:]
+        for item in items {
+            let a = Annotation(alias: item.alias, note: item.note, tags: item.tags)
+            if !a.isEmpty { seeded[item.key] = a }
+        }
+        AnnotationStore.shared.replaceAll(seeded)
+        reloadTags()
         if ProcessInfo.processInfo.environment["SD_BATCH"] == "1" {
             selecting = true
             checkedIDs = Set(items.prefix(2).map(\.id))
@@ -128,6 +151,9 @@ final class ServiceStore: ObservableObject {
         // 截图用：直接打开事件视图，并可预置一个筛选状态
         if ProcessInfo.processInfo.environment["SD_SECTION"] == "events" {
             section = .events
+        }
+        if let tag = ProcessInfo.processInfo.environment["SD_TAG"], !tag.isEmpty {
+            section = .tag(tag)
         }
         switch ProcessInfo.processInfo.environment["SD_EVENT_FILTER"] ?? "" {
         case "abnormal": eventFilter.abnormalOnly = true
@@ -195,8 +221,15 @@ final class ServiceStore: ObservableObject {
                 self.recordTransitions(decorated)
                 // 外部可能改动过（手动删了 plist、另一个实例改了），跟界面保持同步
                 self.launchAtLogin = LoginItem.isEnabled
+                self.reloadTags()
                 if let sid = self.selectedID, !self.items.contains(where: { $0.id == sid }) {
                     self.selectedID = nil
+                }
+                // 正在看的标签被删光了：退回「全部」，别把用户留在空视图里
+                if let tag = self.activeTag,
+                   !self.tagStats.contains(where: { TagName.key($0.name) == TagName.key(tag) }) {
+                    self.section = .services(.all)
+                    self.filter = .all
                 }
                 // 首次加载自动选中一个「运行中且有端口」的服务，详情直接有内容可看
                 if self.selectedID == nil {
@@ -217,17 +250,194 @@ final class ServiceStore: ObservableObject {
     // MARK: 标注
 
     func annotation(for item: ServiceItem) -> Annotation {
-        Annotation(alias: item.alias, note: item.note)
+        Annotation(alias: item.alias, note: item.note, tags: item.tags)
     }
 
     func saveAnnotation(_ annotation: Annotation, for item: ServiceItem) {
         AnnotationStore.shared.set(annotation, for: item.key)
-        if let idx = items.firstIndex(where: { $0.id == item.id }) {
-            items[idx].alias = annotation.alias.trimmingCharacters(in: .whitespacesAndNewlines)
-            items[idx].note = annotation.note
-        }
+        apply(annotation, to: item.key)
     }
 
+    /// 按标注表整车同步内存里的 items。map 里没有的条目视为「没有任何标注」。
+    private func syncAnnotations(from map: [String: Annotation]) {
+        items = TagOps.applied(map, to: items)
+    }
+
+    /// 把标注同步回内存里的 items，不重新扫描
+    private func apply(_ annotation: Annotation, to key: String) {
+        guard let idx = items.firstIndex(where: { $0.key == key }) else { return }
+        items[idx].alias = annotation.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        items[idx].note = annotation.note
+        items[idx].tags = annotation.tags
+    }
+
+    // MARK: 标签
+
+    /// 侧栏标签清单。从标注文件推导，所以服务卸载后留下的孤儿标签也在这里，
+    /// 用户看得见、点得进、删得掉。
+    @Published private(set) var tagStats: [TagOps.Stat] = []
+
+    /// 还没挂到任何服务上的空标签。标注文件里没有「标签表」，标签由条目上的
+    /// 数组推导，所以空标签只能先存在内存里；打完第一个服务就落到磁盘上了。
+    @Published private(set) var draftTags: [String] = []
+
+    func reloadTags() {
+        let stats = TagOps.stats(items: items, annotations: AnnotationStore.shared.all())
+        // 空标签跟着活：磁盘上还没有它，但用户刚建出来、正打算往里挑服务。
+        // 一旦它有了真实条目，就交给磁盘推导，不再靠内存里的草稿顶着。
+        draftTags.removeAll { draft in
+            stats.contains { TagName.key($0.name) == TagName.key(draft) && $0.count > 0 }
+        }
+        var merged = stats
+        for draft in draftTags where !merged.contains(where: { TagName.key($0.name) == TagName.key(draft) }) {
+            merged.append(TagOps.Stat(name: draft, count: 0, orphanCount: 0))
+        }
+        tagStats = merged
+    }
+
+    /// 新建一个空标签并切过去：先有标签再往里挑服务，比「先记住名字待会儿打」顺
+    func createTag(_ name: String) {
+        guard let tag = TagName.normalize(name) else {
+            showToast(ActionResult(ok: false, message: "标签名不能为空", action: .start, target: "新建标签"))
+            return
+        }
+        // 已经有同名标签（大小写不同也算）：切过去就行，别再造一个空壳
+        if let existing = tagStats.first(where: { TagName.key($0.name) == TagName.key(tag) }) {
+            section = .tag(existing.name)
+            showToast(ActionResult(ok: true,
+                                   message: "「\(existing.name)」已经存在，已切过去",
+                                   action: .start, target: "新建标签", title: "新建标签"))
+            return
+        }
+        draftTags.removeAll { TagName.key($0) == TagName.key(tag) }
+        draftTags.append(tag)
+        reloadTags()
+        section = .tag(tag)
+        showToast(ActionResult(ok: true,
+                               message: "已新建「\(tag)」，多选服务后点底部「打标签」",
+                               action: .start, target: "新建标签", title: "新建标签"))
+    }
+
+    /// 当前选中（没选中就是正在看的那一条）要打的标签
+    func tagSelection(_ name: String) {
+        let targets = checkedIDs.isEmpty ? [selectedID].compactMap { $0 } : Array(checkedIDs)
+        guard !targets.isEmpty else {
+            showToast(ActionResult(ok: false, message: "先在列表里选中服务", action: .start, target: "标签"))
+            return
+        }
+        let keys = items.filter { targets.contains($0.id) }.map(\.key)
+        let r = TagOps.add(name, to: keys, in: AnnotationStore.shared.all())
+        commitTagChange(r,
+                        message: "已给 \(r.changedEntries) 个服务加上「\(TagName.normalize(name) ?? name)」",
+                        unchanged: "选中的服务都已经有「\(TagName.normalize(name) ?? name)」了")
+    }
+
+    /// 从选中的服务上摘掉一个标签
+    func untagSelection(_ name: String) {
+        let targets = checkedIDs.isEmpty ? [selectedID].compactMap { $0 } : Array(checkedIDs)
+        guard !targets.isEmpty else {
+            showToast(ActionResult(ok: false, message: "先在列表里选中服务", action: .start, target: "标签"))
+            return
+        }
+        let keys = items.filter { targets.contains($0.id) }.map(\.key)
+        let r = TagOps.remove(name, from: keys, in: AnnotationStore.shared.all())
+        commitTagChange(r,
+                        message: "已从 \(r.changedEntries) 个服务上摘掉「\(name)」",
+                        unchanged: "选中的服务上没有「\(name)」")
+    }
+
+    /// 重命名标签：命中所有条目（包括不在当前扫描结果里的孤儿）
+    func renameTag(_ old: String, to newName: String) {
+        guard let target = TagName.normalize(newName) else {
+            showToast(ActionResult(ok: false, message: "标签名不能为空", action: .start, target: "重命名标签"))
+            return
+        }
+        // 完全一样的写法才是「没变」。只改大小写（「api」→「API」）要放行：
+        // 手改过 annotations.json 之后，这是把写法统一回来的唯一入口。
+        guard target != old else {
+            showToast(ActionResult(ok: true, message: "标签名没变", action: .start, target: "重命名标签"))
+            return
+        }
+        // 空标签还没落盘（只在 draftTags 里），改名不会有任何条目可改，
+        // 提示要说清楚是「空标签改名成功」，别报成「没有任何条目用」。
+        let wasDraft = draftTags.contains { TagName.key($0) == TagName.key(old) }
+        let r = TagOps.rename(old, to: target, in: AnnotationStore.shared.all())
+        if let di = draftTags.firstIndex(where: { TagName.key($0) == TagName.key(old) }) {
+            draftTags[di] = target
+        }
+        if activeTag.map({ TagName.key($0) == TagName.key(old) }) == true {
+            section = .tag(target)
+        }
+        commitTagChange(r,
+                        message: "「\(old)」已重命名为「\(target)」，涉及 \(r.changedEntries) 个服务",
+                        unchanged: wasDraft
+                            ? "「\(old)」已重命名为「\(target)」（还没有服务用它）"
+                            : "没有任何条目用「\(old)」，已跳过")
+    }
+
+    /// 彻底删除标签：从所有条目上摘掉，条目因此变空就删条目
+    func deleteTag(_ name: String) {
+        let r = TagOps.delete(name, in: AnnotationStore.shared.all())
+        draftTags.removeAll { TagName.key($0) == TagName.key(name) }
+        if activeTag.map({ TagName.key($0) == TagName.key(name) }) == true {
+            // 走 open() 而不是直接改 section：它会把 filter 一起拉回「全部」，
+            // 否则侧栏高亮的「全部」和列表里残留的来源筛选对不上
+            open(.services(.all))
+        }
+        commitTagChange(r,
+                        message: "已删除标签「\(name)」，清理 \(r.changedEntries) 个服务",
+                        unchanged: "「\(name)」已经没有服务在用了")
+    }
+
+    /// 标签的所有改动都走这里：写盘 → 同步内存 → 重算侧栏
+    private func commitTagChange(_ r: TagOps.Result, message: String, unchanged: String) {
+        reloadTags()
+        retreatIfActiveTagGone()
+        guard r.changedEntries > 0 || r.removedEntries > 0 else {
+            showToast(ActionResult(ok: true, message: unchanged, action: .start, target: "标签", title: "标签"))
+            return
+        }
+        AnnotationStore.shared.replaceAll(r.map)
+        // 按「整表」同步，而不是只按 r.map 里剩下的 key：
+        // 删除标签时，只挂着这一个标签的条目会整条从 map 里消失，
+        // 只遍历 map 就漏掉它，内存里那条会留着已经不存在的标签。
+        syncAnnotations(from: r.map)
+        reloadTags()
+        showToast(ActionResult(ok: true, message: message, action: .start, target: "标签", title: "标签"))
+    }
+
+    /// 正在看的标签已经不存在了（被删掉、或摘掉了最后一个服务）：当场退回「全部」。
+    /// 等下一次 5 秒轮询太迟钝，用户会盯着一个侧栏里已经没有的空视图。
+    private func retreatIfActiveTagGone() {
+        guard let tag = activeTag,
+              !tagStats.contains(where: { TagName.key($0.name) == TagName.key(tag) }) else { return }
+        open(.services(.all))
+    }
+
+    /// 详情面板里给单条服务加标签
+    func addTag(_ name: String, to item: ServiceItem) {
+        guard let tag = TagName.normalize(name) else { return }
+        guard !item.hasTag(tag) else { return }
+        var next = annotation(for: item)
+        next.tags.append(tag)
+        next.tags = TagName.normalizeAll(next.tags)
+        AnnotationStore.shared.set(next, for: item.key)
+        apply(next, to: item.key)
+        reloadTags()
+        retreatIfActiveTagGone()
+    }
+
+    /// 详情面板里摘掉单条服务的一个标签
+    func removeTag(_ name: String, from item: ServiceItem) {
+        var next = annotation(for: item)
+        let k = TagName.key(name)
+        guard next.tags.contains(where: { TagName.key($0) == k }) else { return }
+        next.tags.removeAll { TagName.key($0) == k }
+        AnnotationStore.shared.set(next, for: item.key)
+        apply(next, to: item.key)
+        reloadTags()
+        retreatIfActiveTagGone()
+    }
 
     // MARK: 多选
 
@@ -470,11 +680,19 @@ final class ServiceStore: ObservableObject {
         if item.ports.contains(where: { String($0).contains(q) }) { return true }
         if item.udpPorts.contains(where: { String($0).contains(q) }) { return true }
         if item.kind.title.contains(q) { return true }
+        if item.tags.contains(where: { $0.lowercased().contains(q) }) { return true }
         return false
     }
 
     var visibleItems: [ServiceItem] {
-        var list = items.filter { matches($0, filter) && matchesSearch($0) }
+        // 标签视图是跨来源的：来源筛选在这里不参与，否则「标签 + 当前来源」
+        // 会变成两个条件交集，用户点了标签却只看到一行。搜索仍然生效。
+        var list = activeTag == nil
+            ? items.filter { matches($0, filter) && matchesSearch($0) }
+            : items.filter { matchesSearch($0) }
+        if let tag = activeTag {
+            list = list.filter { $0.hasTag(tag) }
+        }
         if onlyRunning { list = list.filter { $0.isRunning } }
         switch sort {
         case .state:
@@ -554,8 +772,8 @@ final class ServiceStore: ObservableObject {
 
     /// 当前筛选结果导出成 Markdown 表格
     func markdownExport() -> String {
-        var lines = ["| 名称 | 来源 | 状态 | PID | 端口 | 标识 |",
-                     "| --- | --- | --- | --- | --- | --- |"]
+        var lines = ["| 名称 | 来源 | 状态 | PID | 端口 | 标签 | 标识 |",
+                     "| --- | --- | --- | --- | --- | --- | --- |"]
         for item in visibleItems {
             var exposed: [String] = item.ports.map { ":\($0)" }
             exposed += item.udpPorts.map { "\($0)/udp" }
@@ -563,7 +781,8 @@ final class ServiceStore: ObservableObject {
                 ? (item.configPorts.isEmpty ? "—" : "配置 " + item.configPorts.map { ":\($0)" }.joined(separator: " "))
                 : exposed.joined(separator: " ")
             let name = item.alias.isEmpty ? item.displayName : "\(item.alias)（\(item.displayName)）"
-            lines.append("| \(name) | \(item.kind.title) | \(item.state.title) | \(item.pid.map(String.init) ?? "—") | \(ports) | `\(item.key)` |")
+            let tags = item.tags.isEmpty ? "—" : item.tags.joined(separator: "、")
+            lines.append("| \(name) | \(item.kind.title) | \(item.state.title) | \(item.pid.map(String.init) ?? "—") | \(ports) | \(tags) | `\(item.key)` |")
         }
         return lines.joined(separator: "\n")
     }

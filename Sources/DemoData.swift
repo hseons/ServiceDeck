@@ -40,6 +40,7 @@ enum DemoData {
             udpPorts: [5353],
             alias: "订单 API",
             note: "对外接口，改端口前先看 nginx 转发规则",
+            tags: ["后端", "工作室"],
             conflictPorts: [8080],
             childProcesses: [
                 ChildProc(pid: 4218, ppid: 4211, name: "node",
@@ -67,7 +68,8 @@ enum DemoData {
             keepAlive: true,
             ports: [9091],
             udpPorts: [9090],
-            alias: "实时网关"
+            alias: "实时网关",
+            tags: ["后端", "工作室"],
         ),
 
         ServiceItem(
@@ -85,7 +87,8 @@ enum DemoData {
             runAtLoad: true,
             keepAlive: true,
             udpPorts: [5044],
-            note: "上次重启退过 1，现在跑着，不用管；日志走 UDP 转发"
+            note: "上次重启退过 1，现在跑着，不用管；日志走 UDP 转发",
+            tags: ["后端", "工作室"],
         ),
 
         ServiceItem(
@@ -99,7 +102,8 @@ enum DemoData {
             program: "/Users/demo/.local/bin/scheduler",
             arguments: ["--every", "60s"],
             stdoutPath: "/Users/demo/Library/Logs/studio/scheduler.log",
-            runAtLoad: false
+            runAtLoad: false,
+            tags: ["后端"],
         ),
 
         ServiceItem(
@@ -116,7 +120,8 @@ enum DemoData {
             stdoutPath: "/Users/demo/Library/Logs/studio/web.log",
             runAtLoad: true,
             ports: [3000],
-            alias: "控制台"
+            alias: "控制台",
+            tags: ["前端", "工作室"],
         ),
 
         ServiceItem(
@@ -130,6 +135,7 @@ enum DemoData {
             arguments: ["--port", "8080"],
             configPorts: [8080],
             note: "已经停用，配置文件还留着 8080",
+            tags: ["后端", "待清理"],
             conflictPorts: [8080]
         ),
 
@@ -144,6 +150,7 @@ enum DemoData {
             arguments: ["/Users/demo/apps/docs/serve.js"],
             runAtLoad: false,
             configPorts: [5044],
+            tags: ["前端", "文档"],
             conflictUDPPorts: [5044]
         ),
 
@@ -164,7 +171,8 @@ enum DemoData {
             ports: [9100],
             udpPorts: [8125],
             user: "root",
-            alias: "指标采集"
+            alias: "指标采集",
+            tags: ["监控"],
         ),
 
         ServiceItem(
@@ -177,7 +185,8 @@ enum DemoData {
             plistPath: "/Library/LaunchDaemons/com.example.agent.plist",
             program: "/usr/local/bin/agent",
             runAtLoad: false,
-            user: "root"
+            user: "root",
+            tags: ["监控", "系统"],
         ),
 
         ServiceItem(
@@ -194,7 +203,8 @@ enum DemoData {
             ports: [5432],
             brewName: "postgresql@16",
             brewFile: "/Users/demo/Library/LaunchAgents/homebrew.mxcl.postgresql@16.plist",
-            alias: "数据库"
+            alias: "数据库",
+            tags: ["数据库"],
         ),
 
         ServiceItem(
@@ -207,7 +217,8 @@ enum DemoData {
             program: "/opt/homebrew/opt/redis/bin/redis-server",
             configPorts: [6379],
             brewName: "redis",
-            brewFile: "/Users/demo/Library/LaunchAgents/homebrew.mxcl.redis.plist"
+            brewFile: "/Users/demo/Library/LaunchAgents/homebrew.mxcl.redis.plist",
+            tags: ["数据库", "缓存"],
         ),
 
         ServiceItem(
@@ -221,7 +232,8 @@ enum DemoData {
             arguments: ["vite", "--port", "5173"],
             workingDirectory: "/Users/demo/apps/dashboard",
             ports: [5173],
-            commandLine: "node /Users/demo/apps/dashboard/node_modules/.bin/vite --port 5173"
+            commandLine: "node /Users/demo/apps/dashboard/node_modules/.bin/vite --port 5173",
+            tags: ["前端"],
         ),
 
         ServiceItem(
@@ -235,7 +247,8 @@ enum DemoData {
             arguments: ["-m", "http.server", "8000"],
             workingDirectory: "/Users/demo/share",
             ports: [8000],
-            commandLine: "python3 -m http.server 8000"
+            commandLine: "python3 -m http.server 8000",
+            tags: ["工具"]
         )
     ]
 

@@ -147,6 +147,212 @@ struct SelfCheck {
     }
     check("测试数据已清理", store.all()[testKey] == nil)
 
+    // MARK: - 3.5 标签
+
+    print("\n[3.5] 标签")
+
+    // 旧版 annotations.json（只有 alias/note）必须还能读。合成 Decodable 不会用属性
+    // 默认值，缺 tags 会直接 keyNotFound 让整份文件读不出来——这是迁移的命门。
+    let oldJSON = """
+    {
+      "__old_a__" : { "alias" : "旧条目", "note" : "升级前写的" },
+      "__old_b__" : { "alias" : "", "note" : "" }
+    }
+    """
+    if let data = oldJSON.data(using: .utf8),
+       let migrated = try? JSONDecoder().decode([String: Annotation].self, from: data) {
+        check("旧文件缺 tags 字段也能解码", migrated.count == 2, "\(migrated.count) 条")
+        check("旧条目 tags 补成空数组", migrated["__old_a__"]?.tags.isEmpty == true)
+        check("旧条目的 alias/note 不受影响", migrated["__old_a__"]?.alias == "旧条目")
+        check("旧空条目仍然算空（升级后不会凭空留下对象）", migrated["__old_b__"]?.isEmpty == true)
+    } else {
+        check("旧文件缺 tags 字段也能解码", false)
+    }
+
+    // 半新半旧：同一次升级里只写过一部分
+    let mixedJSON = """
+    { "k" : { "alias" : "a", "note" : "", "tags" : ["后端"] } }
+    """
+    if let data = mixedJSON.data(using: .utf8),
+       let mixed = try? JSONDecoder().decode([String: Annotation].self, from: data) {
+        check("新格式带 tags 可以解码", mixed["k"]?.tags == ["后端"])
+    } else {
+        check("新格式带 tags 可以解码", false)
+    }
+
+    check("只有标签的标注不算空（否则会被当成删除丢掉）",
+          !Annotation(alias: "", note: "", tags: ["后端"]).isEmpty)
+    check("别名空白 + 无标签才算空", Annotation(alias: "  ", note: "").isEmpty)
+
+    // 名称规范化
+    check("标签名首尾空白被去掉", TagName.normalize("  后端  ") == "后端")
+    check("标签名中间连续空白压成一个", TagName.normalize("项目   A") == "项目 A")
+    check("全空白标签名返回 nil", TagName.normalize("   ") == nil)
+    check("空标签名返回 nil", TagName.normalize("") == nil)
+    let dup = TagName.normalizeAll(["后端", " 后端 ", "Proj", "proj", "PROJ"])
+    check("重复标签按大小写去重且保留先出现的写法", dup == ["后端", "Proj"], "\(dup)")
+    check("一组都空 → 空数组", TagName.normalizeAll(["", "  "]).isEmpty)
+
+    var tagged = makeItem(key: "tagged")
+    tagged.tags = ["后端", "工作室"]
+    check("hasTag 大小写不敏感", tagged.hasTag("后端") && tagged.hasTag("后端".uppercased()))
+    check("hasTag 不对的标签返回 false", !tagged.hasTag("数据库"))
+    let injectedTags = Annotator.decorate([makeItem(key: testKey)])
+    check("decorate 空标注不注入标签", injectedTags[0].tags.isEmpty)
+
+    // 批量打标签 / 摘标签
+    let keys = ["__t1__", "__t2__", "__t3__"]
+    let map: [String: Annotation] = [
+        "__t1__": Annotation(alias: "一号"),
+        "__t2__": Annotation(note: "二号"),
+        "__t3__": Annotation(alias: "三号", tags: ["老标签"])
+    ]
+    var r = TagOps.add("后端", to: keys, in: map)
+    check("批量加标签命中全部条目", r.changedEntries == 3, "\(r.changedEntries)")
+    check("加完每个条目都带上了", keys.allSatisfy { r.map[$0]?.tags.contains("后端") == true })
+    check("已有标签不被覆盖", r.map["__t3__"]?.tags.contains("老标签") == true)
+    r = TagOps.add("后端", to: keys, in: r.map)
+    check("重复加同一个标签不改动", r.changedEntries == 0)
+    r = TagOps.add("  后端  ", to: ["__t1__"], in: r.map)
+    check("带空白的标签名按规范化后的值判定重复", r.changedEntries == 0)
+
+    // 扫描出来的服务本来就可能还没写过标注，加标签要顺手建出条目
+    let fresh = TagOps.add("后端", to: ["__new__"], in: map)
+    check("给还没标注过的服务加标签会建出条目", fresh.map["__new__"]?.tags == ["后端"])
+    check("新建的条目只带标签，不算空标注", fresh.map["__new__"]?.isEmpty == false)
+
+    let beforeRemove = r.map
+    r = TagOps.remove("后端", from: keys, in: beforeRemove)
+    check("摘标签命中全部条目", r.changedEntries == 3, "\(r.changedEntries)")
+    check("摘完标签别的标签还在", r.map["__t3__"]?.tags == ["老标签"])
+    r = TagOps.remove("后端", from: ["__t1__"], in: ["__t1__": Annotation(alias: "一号", tags: ["后端"])])
+    check("摘掉唯一标签后条目还在（因为还有别名）", r.map["__t1__"] != nil)
+
+    // 只剩标签的条目摘掉标签后必须删干净，否则 annotations.json 会堆空对象
+    let onlyTag: [String: Annotation] = ["__solo__": Annotation(tags: ["临时"])]
+    r = TagOps.remove("临时", from: ["__solo__"], in: onlyTag)
+    check("只剩标签的条目摘掉标签后整条删除", r.map["__solo__"] == nil)
+    check("删除条目计入 removedEntries", r.removedEntries == 1)
+
+    // 重命名
+    let beforeRename: [String: Annotation] = [
+        "__r1__": Annotation(alias: "一", tags: ["后端", "工作室"]),
+        "__r2__": Annotation(note: "二", tags: ["后端"]),
+        "__r3__": Annotation(tags: ["数据库"])
+    ]
+    r = TagOps.rename("后端", to: "服务端", in: beforeRename)
+    check("重命名改到所有条目", r.map.values.filter { $0.tags.contains("服务端") }.count == 2)
+    check("重命名后旧名不再存在", r.map.values.allSatisfy { !$0.tags.contains("后端") })
+    check("不相关标签不受影响", r.map["__r3__"]?.tags == ["数据库"])
+    check("重命名保留标签在数组里的顺序", r.map["__r1__"]?.tags == ["服务端", "工作室"], "\(r.map["__r1__"]?.tags ?? [])")
+
+    let mergeTarget: [String: Annotation] = ["__m__": Annotation(tags: ["后端", "服务端"])]
+    r = TagOps.rename("后端", to: "服务端", in: mergeTarget)
+    check("重命名到已存在的标签时合并去重", r.map["__m__"]?.tags == ["服务端"], "\(r.map["__m__"]?.tags ?? [])")
+
+    // 只改大小写要生效：手改过 annotations.json 之后，这是统一写法的唯一入口
+    let caseOnly: [String: Annotation] = ["__c__": Annotation(tags: ["Proj"])]
+    r = TagOps.rename("Proj", to: "PROJ", in: caseOnly)
+    check("只改大小写时改写所有条目的写法", r.changedEntries == 1, "\(r.changedEntries)")
+    check("只改大小写后写法变成新写法", r.map["__c__"]?.tags == ["PROJ"], "\(r.map["__c__"]?.tags ?? [])")
+
+    // 写法本来就一致 → 不算改动（避免点一次「重命名」就 toast 报「改了 N 个服务」）
+    r = TagOps.rename("PROJ", to: "PROJ", in: ["__c__": Annotation(tags: ["PROJ"])])
+    check("写法一模一样时不算改动", r.changedEntries == 0, "\(r.changedEntries)")
+
+    // 手改过的 annotations.json 里可能出现「proj」和「Proj」并存的写法。
+    // 这种脏数据在解码阶段就被 normalizeAll 合并了，不会漏到 TagOps 里——
+    // 所以下面要断的是「解码就去重」，不是「rename 时去重」。
+    let handEdited = try! JSONDecoder().decode([String: Annotation].self,
+                                               from: Data(#"{"__c__":{"tags":["proj","Proj"]}}"#.utf8))
+    check("手改文件里大小写重复的标签在解码时合并", handEdited["__c__"]?.tags == ["proj"],
+          "\(handEdited["__c__"]?.tags ?? [])")
+    r = TagOps.rename("Proj", to: "proj", in: handEdited)
+    check("已归并的数据改大小写不算改动", r.changedEntries == 0, "\(r.changedEntries)")
+
+    // 删除
+    let beforeDelete: [String: Annotation] = [
+        "__d1__": Annotation(alias: "保留别名", tags: ["待清理", "后端"]),
+        "__d2__": Annotation(tags: ["待清理"]),
+        "__d3__": Annotation(note: "不相关", tags: ["数据库"])
+    ]
+    r = TagOps.delete("待清理", in: beforeDelete)
+    check("删除标签从所有条目摘掉", r.map.values.allSatisfy { !$0.tags.contains("待清理") })
+    check("删除标签后只剩别的标签的条目还在", r.map["__d1__"] != nil)
+    check("删除标签后变空的条目被清掉", r.map["__d2__"] == nil)
+    check("删除标签计入 removedEntries", r.removedEntries == 1)
+    check("删除标签不留任何孤儿", r.map.values.allSatisfy { !$0.tags.contains("待清理") })
+    check("删除不存在的标签是空操作", TagOps.delete("没有这个", in: beforeDelete).changedEntries == 0)
+
+    // 统计：count 只算活着的条目，orphanCount 算标注里已经没有对应服务的
+    let liveItems = [makeItem(key: "L1"), makeItem(key: "L2")]
+    let statMap: [String: Annotation] = [
+        "L1": Annotation(tags: ["后端"]),
+        "L2": Annotation(tags: ["后端", "工作室"]),
+        "__gone__": Annotation(tags: ["后端", "已卸载"])
+    ]
+    let stats = TagOps.stats(items: liveItems, annotations: statMap)
+    let byName = Dictionary(uniqueKeysWithValues: stats.map { ($0.name, $0) })
+    check("统计覆盖所有标签", byName.count == 3, "\(byName.keys.sorted())")
+    check("统计里 count 只算在扫描结果中的条目", byName["后端"]?.count == 2, "\(byName["后端"]?.count ?? -1)")
+    check("统计记录孤儿条目数", byName["后端"]?.orphanCount == 1)
+    check("只有孤儿条目的标签 count 为 0", byName["已卸载"]?.count == 0)
+    check("只有孤儿条目的标签也出现在列表里（能删掉，不留孤儿）", byName["已卸载"] != nil)
+    check("统计按常用程度降序", stats.first?.name == "后端", stats.map(\.name).joined(separator: ","))
+
+    // 手改过 annotations.json 之后可能出现「API」和「api」两种写法，它们是同一个标签：
+    // 分开统计会让侧栏出现两行、每行数字都不对，点进去却两边都列出来。
+    let casedMap: [String: Annotation] = [
+        "L1": Annotation(tags: ["API"]),
+        "L2": Annotation(tags: ["api"]),
+        "L3": Annotation(tags: ["Api"])
+    ]
+    let casedStats = TagOps.stats(items: [makeItem(key: "L1"), makeItem(key: "L2"), makeItem(key: "L3")],
+                                 annotations: casedMap)
+    check("大小写不同的写法合并成一个标签", casedStats.count == 1, casedStats.map(\.name).joined(separator: ","))
+    check("合并后 count 正确", casedStats.first?.count == 3, "\(casedStats.first?.count ?? -1)")
+    // 三种写法各出现一次，平手时按字典序取靠前的（"API" < "Api" < "api"），保证顺序稳定
+    check("合并后显示名稳定（不随字典遍历顺序抖动）", casedStats.first?.name == "API", casedStats.first?.name ?? "nil")
+
+    // 整表回贴：删除标签后，只挂着这一个标签的条目会整条从表里消失，
+    // 只遍历表里剩下的 key 会把它漏在内存里（界面上还显示着已删的标签）。
+    var staleItem = makeItem(key: "L2")
+    staleItem.tags = ["已删标签"]
+    let appliedItems = TagOps.applied(
+        ["L1": Annotation(alias: "一号", tags: ["后端"])],
+        to: [makeItem(key: "L1"), staleItem])
+    check("整表回贴：表里的条目拿到标注", appliedItems[0].alias == "一号" && appliedItems[0].tags == ["后端"])
+    check("整表回贴：表里没有的条目被清空标注（删标签后不留残留）",
+          appliedItems[1].tags.isEmpty && appliedItems[1].alias.isEmpty,
+          "\(appliedItems[1].tags)")
+
+    // 落盘往返：replaceAll 一次改多条目
+    let beforeAll = store.all()
+    store.replaceAll(map)
+    if let data = try? Data(contentsOf: fileURL),
+       let decoded = try? JSONDecoder().decode([String: Annotation].self, from: data) {
+        check("replaceAll 后文件可解码", decoded.count == map.count, "\(decoded.count)/\(map.count)")
+        check("replaceAll 保留别名", decoded["__t1__"]?.alias == "一号")
+        check("replaceAll 保留备注", decoded["__t2__"]?.note == "二号")
+    } else {
+        check("replaceAll 后文件可解码", false)
+    }
+    let withTags = Annotation(alias: "带标签", note: "", tags: ["后端", "工作室"])
+    store.set(withTags, for: testKey)
+    check("带标签的标注能读回", store.all()[testKey]?.tags == ["后端", "工作室"])
+    store.set(Annotation(tags: ["只剩标签"]), for: testKey)
+    check("只有标签的条目会写盘而不是被当成删除", store.all()[testKey]?.tags == ["只剩标签"])
+    store.set(Annotation(), for: testKey)
+    check("清空后连只有标签的条目也删除", store.all()[testKey] == nil)
+    store.replaceAll(beforeAll)
+
+    if let backup {
+        try? backup.write(to: fileURL)
+    } else {
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+    check("标签测试后用户数据已还原", store.all()[testKey] == nil && store.all().count == beforeAll.count)
+
     // MARK: - 4. 开机自启配置
     print("\n[4] 开机自启配置")
     let xml = LoginItem.plist(for: "/Applications/ServiceDeck.app")

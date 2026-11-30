@@ -112,6 +112,8 @@ struct ServiceItem: Identifiable, Hashable {
     // MARK: 用户标注（来自 AnnotationStore，不参与扫描）
     var alias: String = ""
     var note: String = ""
+    /// 跨来源的分组维度（「后端」「数据库」「项目 A」），来源分组替代不了它
+    var tags: [String] = []
 
     // MARK: 端口冲突（同一协议下，同一端口被多个服务声明或占用）
     var conflictPorts: [Int] = []
@@ -136,6 +138,12 @@ struct ServiceItem: Identifiable, Hashable {
     var subLabel: String? { alias.isEmpty ? nil : displayName }
 
     var hasNote: Bool { !note.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// 是否带某个标签（大小写不敏感，跟 TagName.key 一致）
+    func hasTag(_ name: String) -> Bool {
+        let k = name.lowercased()
+        return tags.contains { $0.lowercased() == k }
+    }
 
     /// 需要用户看一眼：异常退出、或端口与别的服务冲突
     var needsAttention: Bool {

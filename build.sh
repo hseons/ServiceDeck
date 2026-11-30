@@ -43,7 +43,15 @@ swiftc -O -swift-version 5 -parse-as-library $CORE Tools/Dump.swift -o "$BUILD_D
 swiftc -O -swift-version 5 -parse-as-library $CORE Sources/Controller.swift Tools/Control.swift -o "$BUILD_DIR/control"
 swiftc -O -swift-version 5 -parse-as-library $CORE Sources/Annotations.swift Sources/LoginItem.swift Sources/Events.swift Tools/SelfCheck.swift -o "$BUILD_DIR/selfcheck" -framework Combine
 swiftc -O -swift-version 5 -parse-as-library $CORE Sources/LoginItem.swift Tools/LoginItemCLI.swift -o "$BUILD_DIR/loginitem"
-echo "    build/dump build/control build/selfcheck build/loginitem"
+
+# storecheck 走 ServiceStore 的完整链路（标签联动、视图切换、落盘），
+# 需要 -D DEMO 吃演示数据，所以除了 main.swift 之外的源文件都要带上。
+swiftc -O -swift-version 5 -parse-as-library -D DEMO \
+  "${PLUGIN_ARGS[@]}" \
+  $(ls Sources/*.swift | grep -v 'Sources/main.swift') \
+  Tools/StoreCheck.swift -o "$BUILD_DIR/storecheck" \
+  -framework SwiftUI -framework AppKit -framework Combine
+echo "    build/dump build/control build/selfcheck build/loginitem build/storecheck"
 
 echo "==> 生成图标"
 if [ ! -f "Resources/AppIcon.icns" ] || [ "${FORCE_ICON:-0}" = "1" ]; then

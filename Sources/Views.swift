@@ -1,6 +1,51 @@
 import SwiftUI
 import AppKit
 
+// MARK: - 流式布局（标签芯片换行用）
+
+/// 标签芯片宽度不定，用 Layout 自己折行，比 HStack 硬挤更稳
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 5
+    var lineSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize,
+                      subviews: Subviews,
+                      cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: maxWidth == .infinity ? max(x - spacing, 0) : maxWidth,
+                      height: y + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect,
+                       proposal: ProposedViewSize,
+                       subviews: Subviews,
+                       cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, lineHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
 // MARK: - 状态点
 
 struct StateDot: View {
@@ -20,6 +65,24 @@ struct StateDot: View {
 
 struct Sidebar: View {
     @EnvironmentObject var store: ServiceStore
+
+    /// 重命名 / 删除标签共用一个 alert，避免同层挂两个 alert 互相顶掉
+    private enum TagDialog: Identifiable {
+        case rename(String)
+        case delete(String)
+
+        var id: String {
+            switch self {
+            case .rename(let n): return "rename:" + n
+            case .delete(let n): return "delete:" + n
+            }
+        }
+    }
+
+    @State private var dialog: TagDialog?
+    @State private var renameDraft = ""
+    @State private var newTagDraft = ""
+    @State private var creatingTag = false
 
     var body: some View {
         List(selection: Binding(
@@ -62,6 +125,7 @@ struct Sidebar: View {
                 }
                 .tag(ServiceStore.SideSection.events)
             }
+            tagSection
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
@@ -105,6 +169,121 @@ struct Sidebar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.bar)
         }
+        .alert(dialogTitle, isPresented: Binding(
+            get: { dialog != nil },
+            set: { if !$0 { dialog = nil } }
+        ), presenting: dialog) { d in
+            switch d {
+            case .rename:
+                TextField("标签名", text: $renameDraft)
+                Button("重命名") {
+                    if case .rename(let old) = d { store.renameTag(old, to: renameDraft) }
+                    dialog = nil
+                }
+                Button("取消", role: .cancel) { dialog = nil }
+            case .delete:
+                Button("删除", role: .destructive) {
+                    if case .delete(let name) = d { store.deleteTag(name) }
+                    dialog = nil
+                }
+                Button("取消", role: .cancel) { dialog = nil }
+            }
+        } message: { d in
+            switch d {
+            case .rename: Text("所有带这个标签的服务会一起改名，不会产生两个标签。")
+            case .delete: Text("会从这个标签下的每个服务上摘掉，标签本身不再保留。")
+            }
+        }
+        .alert("新建标签", isPresented: $creatingTag) {
+            TextField("比如：后端 / 数据库 / 项目 A", text: $newTagDraft)
+            Button("创建") {
+                if let tag = TagName.normalize(newTagDraft) {
+                    store.createTag(tag)
+                    newTagDraft = ""
+                }
+            }
+            Button("取消", role: .cancel) { newTagDraft = "" }
+        } message: {
+            Text("创建后先切到这个空标签，再在列表里多选服务、点底部的「打标签」加进来。")
+        }
+    }
+
+    private var dialogTitle: String {
+        switch dialog {
+        case .rename(let n): return "重命名标签「\(n)」"
+        case .delete(let n): return "删除标签「\(n)」？"
+        case nil: return ""
+        }
+    }
+
+    /// 标签分组：跨来源的分组维度，服务卸载后留下的孤儿标签也在这里
+    @ViewBuilder
+    private var tagSection: some View {
+        Section("标签") {
+            if store.tagStats.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("还没有标签")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("多选服务后点底部「打标签」，或在详情面板的标注里加")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+                .selectionDisabled()
+            } else {
+                ForEach(store.tagStats) { stat in
+                    HStack(spacing: 8) {
+                        Image(systemName: "tag.fill")
+                            .font(.system(size: 10))
+                            .frame(width: 16)
+                            .foregroundStyle(Color.secondary.opacity(0.55))
+                        Text(stat.name)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if stat.orphanCount > 0 && stat.count == 0 {
+                            Image(systemName: "questionmark.circle")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Palette.warning)
+                                .help("没有服务在用这个标签（服务可能已卸载），可以从右键菜单删掉")
+                        }
+                        Spacer()
+                        if stat.count > 0 {
+                            Text("\(stat.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Color.secondary.opacity(0.6))
+                        }
+                    }
+                    .tag(ServiceStore.SideSection.tag(stat.name))
+                    .contextMenu {
+                        Button("重命名…") {
+                            renameDraft = stat.name
+                            dialog = .rename(stat.name)
+                        }
+                        Button("删除标签", role: .destructive) {
+                            dialog = .delete(stat.name)
+                        }
+                    }
+                }
+            }
+            Button {
+                newTagDraft = ""
+                creatingTag = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 16)
+                        .foregroundStyle(Color.secondary.opacity(0.65))
+                    Text("新建标签")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+            }
+            .buttonStyle(.plain)
+            .selectionDisabled()
+        }
     }
 
     private func iconColor(for f: ServiceStore.KindFilter) -> Color {
@@ -122,8 +301,19 @@ struct Sidebar: View {
 struct ServiceListPane: View {
     @EnvironmentObject var store: ServiceStore
 
+    @State private var creatingTag = false
+    @State private var newTagDraft = ""
+
     /// 跨来源的视图（全部 / 运行中 / 需要关注）平铺，来源视图按 kind 分组
     private var groups: [(kind: ServiceKind, items: [ServiceItem])] {
+        // 标签视图是跨来源的：同一个标签下的服务按来源分组，才看得出
+        // 「后端」这个标签里有 LaunchAgent 也有 Homebrew。
+        if store.activeTag != nil {
+            return ServiceKind.allCases.compactMap { k in
+                let list = store.visibleItems.filter { $0.kind == k }
+                return list.isEmpty ? nil : (k, list)
+            }
+        }
         switch store.filter {
         case .launchAgent, .launchDaemon, .brew, .process:
             let kind: ServiceKind = store.filter == .launchAgent ? .launchAgent
@@ -219,8 +409,8 @@ struct ServiceListPane: View {
             }
             .padding(.bottom, 8)
         }
-        .searchable(text: $store.search, placement: .toolbar, prompt: "搜索名称、别名、备注、命令或端口")
-        .navigationTitle(store.filter.title)
+        .searchable(text: $store.search, placement: .toolbar, prompt: "搜索名称、别名、备注、标签、命令或端口")
+        .navigationTitle(store.activeTag ?? store.filter.title)
         .navigationSubtitle("\(store.visibleItems.count) 项 · \(store.runningCount) 运行中")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -294,6 +484,24 @@ struct ServiceListPane: View {
                 batchBar
             }
         }
+        .alert("新建标签", isPresented: $creatingTag) {
+            TextField("比如：后端 / 数据库 / 项目 A", text: $newTagDraft)
+            Button("创建") {
+                if let tag = TagName.normalize(newTagDraft) {
+                    if store.checkedIDs.isEmpty {
+                        store.createTag(tag)
+                    } else {
+                        store.tagSelection(tag)
+                    }
+                }
+                newTagDraft = ""
+            }
+            Button("取消", role: .cancel) { newTagDraft = "" }
+        } message: {
+            Text(store.checkedIDs.isEmpty
+                 ? "创建后先切到这个空标签，再在列表里多选服务、点底部的「打标签」加进来。"
+                 : "会直接贴到当前选中的 \(store.checkedIDs.count) 个服务上。")
+        }
     }
 
     /// 多选模式下的浮动操作条
@@ -317,6 +525,8 @@ struct ServiceListPane: View {
                 .buttonStyle(SoftCapsuleStyle(tint: Palette.accent))
                 .disabled(store.checkedIDs.isEmpty)
             Divider().frame(height: 15)
+            tagMenu
+            Divider().frame(height: 15)
             Button("完成") { store.selecting = false }
                 .buttonStyle(SoftCapsuleStyle(tint: Color.secondary))
         }
@@ -326,6 +536,33 @@ struct ServiceListPane: View {
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
         .padding(.bottom, 14)
+    }
+
+    /// 批量打标签：选中的服务一次贴同一个标签，或从当前标签里摘掉
+    private var tagMenu: some View {
+        Menu {
+            if !store.tagStats.isEmpty {
+                ForEach(store.tagStats) { stat in
+                    Button(stat.name) { store.tagSelection(stat.name) }
+                }
+                Divider()
+            }
+            if let tag = store.activeTag {
+                Button("从「\(tag)」移除") { store.untagSelection(tag) }
+                    .disabled(store.checkedIDs.isEmpty)
+                Divider()
+            }
+            Button("新建标签…") {
+                newTagDraft = ""
+                creatingTag = true
+            }
+        } label: {
+            Label("打标签", systemImage: "tag")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(store.checkedIDs.isEmpty)
+        .help("给选中的服务打标签")
     }
 }
 
@@ -479,6 +716,25 @@ struct ServiceRow: View {
 
         Divider()
 
+        // 右键直接给这一条打标签：不开多选、不进详情，改单条最快的一条路
+        Menu("标签") {
+            if store.tagStats.isEmpty {
+                Text("还没有标签，先在侧栏新建一个")
+            } else {
+                ForEach(store.tagStats) { stat in
+                    Button(item.hasTag(stat.name) ? "✓ \(stat.name)" : "　\(stat.name)") {
+                        if item.hasTag(stat.name) {
+                            store.removeTag(stat.name, from: item)
+                        } else {
+                            store.addTag(stat.name, to: item)
+                        }
+                    }
+                }
+            }
+        }
+
+        Divider()
+
         Button("复制标识") {
             copy(item.key, message: "已复制标识 \(item.key)")
         }
@@ -501,12 +757,18 @@ struct EmptyStateView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: store.filter == .attention ? "checkmark.seal" : "magnifyingglass")
+            Image(systemName: icon)
                 .font(.system(size: 26, weight: .light))
-                .foregroundStyle(store.filter == .attention ? Palette.running : Color.secondary.opacity(0.4))
+                .foregroundStyle(iconTint)
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
+            if store.activeTag != nil && store.search.isEmpty {
+                Text("多选服务后点底部的「打标签」，或在右侧详情里给它加这个标签")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            }
             if !store.search.isEmpty {
                 Text("没有匹配「\(store.search)」的服务")
                     .font(.caption)
@@ -527,11 +789,23 @@ struct EmptyStateView: View {
         .padding(40)
     }
 
+    private var icon: String {
+        if store.filter == .attention && store.activeTag == nil { return "checkmark.seal" }
+        if store.activeTag != nil && store.search.isEmpty { return "tag" }
+        return "magnifyingglass"
+    }
+
+    private var iconTint: Color {
+        if store.filter == .attention && store.activeTag == nil { return Palette.running }
+        return Color.secondary.opacity(0.4)
+    }
+
     private var title: String {
-        if store.filter == .attention && store.search.isEmpty {
+        if store.filter == .attention && store.search.isEmpty && store.activeTag == nil {
             return "没有异常服务"
         }
         if !store.search.isEmpty { return "没有结果" }
+        if let tag = store.activeTag { return "「\(tag)」下还没有服务" }
         return "这个视图是空的"
     }
 }
@@ -543,6 +817,7 @@ struct DetailPane: View {
     @State private var aliasDraft = ""
     @State private var noteDraft = ""
     @State private var editing = false
+    @State private var tagDraft = ""
 
     var body: some View {
         Group {
@@ -590,6 +865,7 @@ struct DetailPane: View {
         .task(id: item.key) {
             aliasDraft = item.alias
             noteDraft = item.note
+            tagDraft = ""
             editing = false
         }
     }
@@ -948,7 +1224,7 @@ struct DetailPane: View {
                         Button("保存") { commit(item) }
                             .buttonStyle(SoftCapsuleStyle(tint: Palette.accent, solid: true))
                         Button("清空") {
-                            aliasDraft = ""; noteDraft = ""
+                            aliasDraft = ""; noteDraft = ""; tagDraft = ""
                             store.saveAnnotation(Annotation(), for: item)
                             editing = false
                         }
@@ -956,7 +1232,7 @@ struct DetailPane: View {
                         Spacer(minLength: 0)
                     }
                 }
-            } else if item.alias.isEmpty && !item.hasNote {
+            } else if item.alias.isEmpty && !item.hasNote && item.tags.isEmpty {
                 Text("给这个服务起个别名，下次就不用猜 label 是什么意思了")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
@@ -973,12 +1249,74 @@ struct DetailPane: View {
                     }
                 }
             }
+            tagRow(item)
+        }
+    }
+
+    /// 标签区：常驻在标注卡片里，不跟着「编辑」态来回切，
+    /// 加一个标签不该先进入编辑、再保存、再退出。
+    private func tagRow(_ item: ServiceItem) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Divider().opacity(0.5)
+            if !item.tags.isEmpty {
+                FlowLayout(spacing: 5, lineSpacing: 5) {
+                    ForEach(item.tags, id: \.self) { tag in
+                        HStack(spacing: 4) {
+                            Text(tag)
+                                .font(.system(size: 10, weight: .medium))
+                            Button {
+                                store.removeTag(tag, from: item)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 7, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("从这个服务上摘掉「\(tag)」")
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Palette.accent.opacity(0.14), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Palette.accent.opacity(0.35), lineWidth: 0.7))
+                        .contentShape(Capsule())
+                        .onTapGesture { store.open(.tag(tag)) }
+                        .help("查看「\(tag)」下的所有服务")
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "tag")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                TextField(item.tags.isEmpty ? "加标签，回车确认" : "再加一个标签", text: $tagDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 10))
+                    .onSubmit {
+                        store.addTag(tagDraft, to: item)
+                        tagDraft = ""
+                    }
+                if !store.tagStats.isEmpty {
+                    Menu {
+                        ForEach(store.tagStats.filter { !item.hasTag($0.name) }) { stat in
+                            Button(stat.name) { store.addTag(stat.name, to: item) }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("从已有标签里选")
+                }
+            }
         }
     }
 
     private func commit(_ item: ServiceItem) {
         let a = Annotation(alias: aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines),
-                           note: noteDraft)
+                           note: noteDraft,
+                           tags: item.tags)
         store.saveAnnotation(a, for: item)
         editing = false
     }
