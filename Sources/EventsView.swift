@@ -315,7 +315,6 @@ struct EventRow: View {
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .layoutPriority(1)
                 .help(event.serviceID)
 
             // 类型和退出码各占一个固定宽度：说明列在每一行都从同一个 x 开始
