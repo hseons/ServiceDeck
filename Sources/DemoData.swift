@@ -21,7 +21,7 @@ enum DemoData {
     static let items: [ServiceItem] = [
 
         ServiceItem(
-            id: "launchAgent|dev.studio.api",
+            id: "LaunchAgent|dev.studio.api",
             key: "dev.studio.api",
             displayName: "dev.studio.api",
             kind: .launchAgent,
@@ -52,7 +52,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchAgent|dev.studio.realtime",
+            id: "LaunchAgent|dev.studio.realtime",
             key: "dev.studio.realtime",
             displayName: "dev.studio.realtime",
             kind: .launchAgent,
@@ -71,7 +71,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchAgent|dev.studio.worker",
+            id: "LaunchAgent|dev.studio.worker",
             key: "dev.studio.worker",
             displayName: "dev.studio.worker",
             kind: .launchAgent,
@@ -89,7 +89,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchAgent|dev.studio.scheduler",
+            id: "LaunchAgent|dev.studio.scheduler",
             key: "dev.studio.scheduler",
             displayName: "dev.studio.scheduler",
             kind: .launchAgent,
@@ -103,7 +103,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchAgent|dev.studio.web",
+            id: "LaunchAgent|dev.studio.web",
             key: "dev.studio.web",
             displayName: "dev.studio.web",
             kind: .launchAgent,
@@ -120,7 +120,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchAgent|dev.studio.legacy-api",
+            id: "LaunchAgent|dev.studio.legacy-api",
             key: "dev.studio.legacy-api",
             displayName: "dev.studio.legacy-api",
             kind: .launchAgent,
@@ -134,7 +134,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchAgent|dev.studio.docs",
+            id: "LaunchAgent|dev.studio.docs",
             key: "dev.studio.docs",
             displayName: "dev.studio.docs",
             kind: .launchAgent,
@@ -148,7 +148,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchDaemon|com.example.metrics",
+            id: "LaunchDaemon|com.example.metrics",
             key: "com.example.metrics",
             displayName: "com.example.metrics",
             kind: .launchDaemon,
@@ -168,7 +168,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "launchDaemon|com.example.agent",
+            id: "LaunchDaemon|com.example.agent",
             key: "com.example.agent",
             displayName: "com.example.agent",
             kind: .launchDaemon,
@@ -181,7 +181,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "brew|postgresql@16",
+            id: "Homebrew|postgresql@16",
             key: "postgresql@16",
             displayName: "postgresql@16",
             kind: .brew,
@@ -198,7 +198,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "brew|redis",
+            id: "Homebrew|redis",
             key: "redis",
             displayName: "redis",
             kind: .brew,
@@ -211,7 +211,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "process|5122",
+            id: "Process|5122",
             key: "pid:5122",
             displayName: "node",
             kind: .process,
@@ -225,7 +225,7 @@ enum DemoData {
         ),
 
         ServiceItem(
-            id: "process|5150",
+            id: "Process|5150",
             key: "pid:5150",
             displayName: "python3",
             kind: .process,
@@ -261,10 +261,13 @@ enum DemoData {
             ServiceEvent(date: now.addingTimeInterval(-ago), serviceID: sid, serviceName: name,
                          kind: kind, exitCode: code, note: note, causedByApp: byApp)
         }
-        let api = "launchAgent|dev.studio.api"
-        let worker = "launchAgent|dev.studio.worker"
-        let scheduler = "launchAgent|dev.studio.scheduler"
-        let legacy = "launchAgent|dev.studio.legacy-api"
+        let api = "LaunchAgent|dev.studio.api"
+        let worker = "LaunchAgent|dev.studio.worker"
+        let scheduler = "LaunchAgent|dev.studio.scheduler"
+        let legacy = "LaunchAgent|dev.studio.legacy-api"
+        let metrics = "LaunchDaemon|com.example.metrics"
+        let pg = "Homebrew|postgresql@16"
+        let vite = "Process|5122"
 
         return [
             e(api, "订单 API", .start, ago: 18_400),
@@ -283,7 +286,27 @@ enum DemoData {
             e(scheduler, "scheduler", .exit, ago: 32_400, code: 2, note: "进程结束"),
             e(scheduler, "scheduler", .stop, ago: 30_000),
 
-            e(legacy, "legacy-api", .stop, ago: 1_800, byApp: true)
+            e(legacy, "legacy-api", .stop, ago: 1_800, byApp: true),
+
+            // 向前铺满三天：全局时间线要有跨天的分组，来源也要四种都能筛出来
+            e(metrics, "指标采集", .restart, ago: 50_400, note: "PID 3712 → 3806"),
+            e(pg, "数据库", .start, ago: 51_000),
+            e(vite, "node", .stop, ago: 52_200, byApp: true),
+            e(vite, "node", .start, ago: 52_100, byApp: true),
+            e(legacy, "legacy-api", .exit, ago: 55_800, code: 78, note: "进程结束"),
+            e(scheduler, "scheduler", .start, ago: 56_400),
+
+            e(metrics, "指标采集", .error, ago: 93_600, code: 3),
+            e(metrics, "指标采集", .start, ago: 93_500),
+            e(api, "订单 API", .start, ago: 94_200),
+            e(worker, "worker", .start, ago: 94_000),
+            e(pg, "数据库", .stop, ago: 140_400),
+
+            e(pg, "数据库", .start, ago: 176_400),
+            e(metrics, "指标采集", .exit, ago: 180_000, code: 1, note: "进程结束"),
+            e(metrics, "指标采集", .start, ago: 179_900),
+            e(vite, "node", .start, ago: 190_000),
+            e(worker, "worker", .stop, ago: 182_600)
         ].sorted { $0.date < $1.date }
     }()
 }

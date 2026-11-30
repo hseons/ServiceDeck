@@ -22,7 +22,10 @@ struct Sidebar: View {
     @EnvironmentObject var store: ServiceStore
 
     var body: some View {
-        List(selection: $store.filter) {
+        List(selection: Binding(
+            get: { store.section },
+            set: { store.open($0) }
+        )) {
             Section("视图") {
                 ForEach(ServiceStore.KindFilter.allCases) { f in
                     let count = store.count(for: f)
@@ -39,8 +42,25 @@ struct Sidebar: View {
                                 .foregroundStyle(f == .attention ? Palette.danger : Color.secondary.opacity(0.6))
                         }
                     }
-                    .tag(f)
+                    .tag(ServiceStore.SideSection.services(f))
                 }
+            }
+            Section("历史") {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11))
+                        .frame(width: 16)
+                        .foregroundStyle(Color.secondary.opacity(0.65))
+                    Text("事件")
+                    Spacer()
+                    let total = store.events.totalEvents()
+                    if total > 0 {
+                        Text("\(total)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Color.secondary.opacity(0.6))
+                    }
+                }
+                .tag(ServiceStore.SideSection.events)
             }
         }
         .listStyle(.sidebar)
@@ -790,7 +810,7 @@ struct DetailPane: View {
                     ForEach(list) { e in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Circle()
-                                .fill(eventTint(e))
+                                .fill(e.kind.tint)
                                 .frame(width: 5, height: 5)
                             Text(Self.relativeTime.localizedString(for: e.date, relativeTo: Date()))
                                 .font(.system(size: 10, design: .monospaced))
@@ -798,7 +818,7 @@ struct DetailPane: View {
                                 .frame(width: 66, alignment: .leading)
                             Text(e.kind.title)
                                 .font(.system(size: 10, weight: e.isAbnormal ? .semibold : .regular))
-                                .foregroundStyle(eventTint(e))
+                                .foregroundStyle(e.kind.tint)
                             if !e.detail.isEmpty {
                                 Text(e.detail)
                                     .font(.system(size: 10))
@@ -812,15 +832,6 @@ struct DetailPane: View {
                     }
                 }
             }
-        }
-    }
-
-    private func eventTint(_ e: ServiceEvent) -> Color {
-        switch e.kind {
-        case .error, .exit: return Palette.danger
-        case .restart: return Palette.warning
-        case .start: return Palette.running
-        case .stop: return Color.secondary.opacity(0.7)
         }
     }
 

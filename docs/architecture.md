@@ -81,6 +81,22 @@ UDP 的「绑定」判断在 `PortTable.isBoundAddress`：host 为空、`*`、`0
 
 `@Published revision` 每次写入后自增，`Store` 订阅它并转成 `eventTick`，详情页靠读这个值建立 SwiftUI 依赖——事件是副作用写进来的，不挂在 items 上。
 
+## 全局事件视图
+
+时间线本身不新增存储，只是在 `EventStore.all` 上换了个读取方向：`page(filter:offset:limit:)` 在串行队列里把 `all` 反过来、按 `EventFilter.matches` 过滤、再切片，同时返回 `total` 和 `hasMore`。切片前先算总数，所以「已显示 8 / 共 30 条」和 offset 越界都能给出准确值；`limit <= 0` 返回空页而不是崩掉。
+
+`EventFilter` 是纯值类型，四个条件：来源、类型、只看异常、搜索词。搜索只匹配 `serviceName` 和 `serviceID` 的小写形式（别名不参与——事件里存的是扫描那一刻的显示名，用别名筛会漏掉改名之前的历史）。条件对象的 `activeSummary` 给副标题和空态用，`summary` 给导出头部用；空态文案用前者，否则明明只搜了一个词，页面上却写着「全部来源 · 全部类型」。
+
+来源不单独存字段：`serviceID` 的格式是 `kind.rawValue|key`（`Discovery` 生成），`ServiceEvent.source` 就取竖线前那段去匹配 `ServiceKind(rawValue:)`。大小写敏感是刻意的——`LaunchAgent` 和 `launchAgent` 只差一个字母，模糊匹配会把来源认错，而写错来源比显示「未知来源」更难查。老数据里如果有小写前缀，会显示问号图标，这是可见的坏味道，不是静默兜底。
+
+界面在 `EventsView.swift`：`ScrollView` + `LazyVStack(pinnedViews: [.sectionHeaders])` 按 `Calendar.startOfDay` 分组，组头吸顶显示「今天 / 昨天 / M月d日 EEEE」。行是手画的，不用 `List`——和 `ServiceListPane` 同一个原因（见「行选择不能用 List(selection:)」），而且这里要的是单行密度：时间 56pt 等宽、类型 50pt、退出码 54pt 三个固定列，说明列才能每行从同一个 x 开始。退出码只在非 0 时画成胶囊，0 和 nil 都留空。
+
+分页只在前端做：`pageSize = 200`，`@State shown` 从 200 起步，「加载更多」时加 200；筛选条件一变就重置回 200。`EventStore` 里最多 4000 条，所以最坏情况是 20 次「加载更多」，不需要真正的游标分页。每次 body 求值都会走一次 `page()`，在串行队列上同步读数组——4000 条过滤一遍是微秒级，比把整份数据 `@Published` 到 SwiftUI 里更省事，也不会因为事件写入触发整表重绘。
+
+导出 `EventExport.markdown` 是纯函数，输入事件数组、筛选条件和时间，输出 Markdown 表格：单元格里的 `|` 转义成 `\|`、换行压成空格，否则一条带竖线的备注就能把表格拆坏。文件名 `servicedeck-events-yyyyMMdd-HHmm.md`。「复制 Markdown」和「导出为文件…」共用同一份文本，避免两条路径慢慢长歪。
+
+侧栏的 `List` 选择值从 `KindFilter` 换成了 `SideSection`（`.services(KindFilter)` / `.events`），`Store.open(_:)` 负责把选择同步回 `filter`，这样原来的「用户服务」等视图逻辑一行没改。点击事件行调 `focusService(_:)`：切到 `.services(.all)`、清空 `filter`、`select(item)`，落在详情面板上。
+
 ## 控制
 
 `Controller.perform(_:on:)`：

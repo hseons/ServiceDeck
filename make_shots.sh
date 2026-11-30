@@ -40,6 +40,9 @@ shoot() {
     ./build/ServiceDeckDemo.app/Contents/MacOS/ServiceDeck &
   fi
   sleep 4
+  # 窗口尺寸会被系统记住（上次手动拉过就会沿用），截图前强制回到默认大小
+  osascript -e 'tell application "System Events" to tell process "ServiceDeck" to set size of window 1 to {1020, 680}' >/dev/null 2>&1 || true
+  sleep 0.6
   # 鼠标停在行上会触发 hover 按钮，截图里就成了操作态；先挪到屏幕角落
   /tmp/movemouse >/dev/null 2>&1 || true
   osascript -e 'tell application "System Events" to tell process "ServiceDeck" to set frontmost to true' >/dev/null 2>&1 || true
@@ -56,6 +59,8 @@ shoot() {
 mkdir -p docs
 shoot dark docs/main-window.png
 SD_BATCH=1 shoot dark docs/batch-mode.png
+SD_SECTION=events shoot dark docs/events.png
+SD_SECTION=events SD_EVENT_FILTER=abnormal shoot dark docs/events-filtered.png
 
 echo "==> 恢复正式版"
 open build/ServiceDeck.app

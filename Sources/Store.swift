@@ -21,6 +21,29 @@ final class ServiceStore: ObservableObject {
     @Published var showSystemItems: Bool = false { didSet { if oldValue != showSystemItems { refresh() } } }
     @Published var sort: ServiceSort = .state
 
+    /// 侧栏当前分区。服务列表的七个视图和「事件」共用一个 List，
+    /// selection 必须带 tag，所以两者合成一个 Hashable 值。
+    enum SideSection: Hashable {
+        case services(KindFilter)
+        case events
+    }
+    @Published var section: SideSection = .services(.all)
+    /// 全局事件视图的筛选条件（搜索框也绑在这里，切走再回来还在）
+    @Published var eventFilter = EventFilter()
+
+    func open(_ target: SideSection) {
+        section = target
+        if case .services(let f) = target, filter != f { filter = f }
+    }
+
+    /// 从事件行跳到服务详情：先切回「全部」，避免当前筛选把目标藏起来
+    func focusService(_ id: String) {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        section = .services(.all)
+        if filter != .all { filter = .all }
+        select(item)
+    }
+
     // 详情
     @Published var selectedID: String?
     @Published var logText: String = ""
@@ -101,6 +124,19 @@ final class ServiceStore: ObservableObject {
         if ProcessInfo.processInfo.environment["SD_BATCH"] == "1" {
             selecting = true
             checkedIDs = Set(items.prefix(2).map(\.id))
+        }
+        // 截图用：直接打开事件视图，并可预置一个筛选状态
+        if ProcessInfo.processInfo.environment["SD_SECTION"] == "events" {
+            section = .events
+        }
+        switch ProcessInfo.processInfo.environment["SD_EVENT_FILTER"] ?? "" {
+        case "abnormal": eventFilter.abnormalOnly = true
+        case "empty": eventFilter.search = "没有这个服务"
+        case let raw where raw.hasPrefix("source:"):
+            eventFilter.source = ServiceKind(rawValue: String(raw.dropFirst("source:".count)))
+        case let raw where raw.hasPrefix("kind:"):
+            eventFilter.kind = EventKind(rawValue: String(raw.dropFirst("kind:".count)))
+        default: break
         }
         #endif
     }

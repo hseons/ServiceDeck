@@ -273,6 +273,86 @@ struct SelfCheck {
     check("新实例能从磁盘恢复历史", evReopened.recent(for: "svc", limit: 10).count == 3)
     try? FileManager.default.removeItem(at: tmpDir)
 
+    // MARK: - 4.7 全局事件查询
+
+    print("\n[4.7] 全局事件查询")
+
+    let qDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("servicedeck-query-\(UUID().uuidString)", isDirectory: true)
+    let qStore = EventStore(directory: qDir)
+    let qt0 = Date(timeIntervalSince1970: 1_700_000_000)
+    func qe(_ id: String, _ name: String, _ kind: EventKind, _ offset: TimeInterval,
+            code: Int? = nil, note: String = "", byApp: Bool = false) -> ServiceEvent {
+        ServiceEvent(date: qt0.addingTimeInterval(offset), serviceID: id, serviceName: name,
+                     kind: kind, exitCode: code, note: note, causedByApp: byApp)
+    }
+    qStore.record([
+        qe("LaunchAgent|api", "订单 API", .start, 0),
+        qe("Homebrew|postgresql@16", "数据库", .exit, 60, code: 1, note: "进程结束"),
+        qe("LaunchDaemon|metrics", "指标采集", .restart, 120, note: "PID 1 → 2"),
+        qe("Process|5122", "node", .stop, 180, byApp: true),
+        qe("LaunchAgent|api", "订单 API", .error, 240, code: 78)
+    ])
+    qStore.flush()
+
+    let qFirst = qStore.page(.all, offset: 0, limit: 2)
+    check("跨服务分页按时间倒序", qFirst.events.map(\.kind) == [.error, .stop],
+          "\(qFirst.events.map(\.kind))")
+    check("分页 total 是过滤后的总数", qFirst.total == 5, "\(qFirst.total)")
+    check("还有下一页时 hasMore 为真", qFirst.hasMore)
+    let qSecond = qStore.page(.all, offset: 2, limit: 2)
+    check("第二页接着第一页，不重不漏", qSecond.events.map(\.kind) == [.restart, .exit],
+          "\(qSecond.events.map(\.kind))")
+    let qLast = qStore.page(.all, offset: 4, limit: 2)
+    check("末页只返回剩余条目", qLast.events.count == 1 && !qLast.hasMore,
+          "\(qLast.events.count) 条")
+    let qOver = qStore.page(.all, offset: 99, limit: 2)
+    check("offset 越界返回空页但 total 正确", qOver.events.isEmpty && qOver.total == 5)
+    check("limit 为 0 不炸", qStore.page(.all, offset: 0, limit: 0).events.isEmpty)
+
+    check("按类型过滤", qStore.page(EventFilter(kind: .exit)).total == 1,
+          "\(qStore.page(EventFilter(kind: .exit)).total)")
+    check("按来源过滤（serviceID 前缀还原）",
+          qStore.page(EventFilter(source: .brew)).events.first?.serviceName == "数据库")
+    check("来源还原不认识的 id 返回 nil",
+          ServiceEvent(date: qt0, serviceID: "svc", serviceName: "x", kind: .start).source == nil)
+    var qSearch = EventFilter()
+    qSearch.search = "订单"
+    check("按服务名搜索", qStore.page(qSearch).total == 2, "\(qStore.page(qSearch).total)")
+    qSearch.search = "API"
+    check("搜索大小写不敏感", qStore.page(qSearch).total == 2, "\(qStore.page(qSearch).total)")
+    qSearch.search = "postgresql"
+    check("搜索也覆盖原始 label / brew 名称", qStore.page(qSearch).total == 1,
+          "\(qStore.page(qSearch).total)")
+    var qAbnormal = EventFilter()
+    qAbnormal.abnormalOnly = true
+    check("只看异常", qStore.page(qAbnormal).total == 2, "\(qStore.page(qAbnormal).total)")
+    check("筛选条件拼接成一句描述",
+          EventFilter(source: .brew, kind: .exit).summary == "Homebrew · 异常退出",
+          EventFilter(source: .brew, kind: .exit).summary)
+
+    let qAll = qStore.allEvents()
+    check("allEvents 与分页 total 一致", qAll.count == qFirst.total)
+    check("totalEvents 返回内存总条数", qStore.totalEvents() == 5)
+    let qMD = EventExport.markdown(qAll, filter: .all, generatedAt: qt0)
+    check("导出头部带条数与筛选", qMD.contains("- 条数：5") && qMD.contains("- 筛选：全部来源 · 全部类型"))
+    check("导出含 Markdown 表头", qMD.contains("| 时间 | 服务 | 来源 | 类型 | 退出码 | 说明 |"))
+    check("每条事件占一行", qMD.split(separator: "\n").filter { $0.hasPrefix("| 20") }.count == 5,
+          "\(qMD.split(separator: "\n").filter { $0.hasPrefix("| 20") }.count) 行")
+    check("导出带出来源列", qMD.contains("| Homebrew |"))
+    check("导出文件名是 .md",
+          EventExport.suggestedFilename(now: qt0).hasSuffix(".md"),
+          EventExport.suggestedFilename(now: qt0))
+    let qDirty = ServiceEvent(date: qt0, serviceID: "LaunchAgent|dirty",
+                              serviceName: "a|b", kind: .stop, note: "第一行\n第二行")
+    let qDirtyMD = EventExport.markdown([qDirty], filter: .all, generatedAt: qt0)
+    check("导出转义竖线", qDirtyMD.contains("a\\|b"))
+    check("导出把换行压成空格", qDirtyMD.contains("第一行 第二行") && !qDirtyMD.contains("第一行\n第二行"))
+    let qEmptyMD = EventExport.markdown([], filter: EventFilter(kind: .start), generatedAt: qt0)
+    check("空结果导出给一句提示而不是空表",
+          qEmptyMD.contains("- 条数：0") && qEmptyMD.contains("没有匹配的事件"))
+    try? FileManager.default.removeItem(at: qDir)
+
     // MARK: - 5. 真实扫描
 
     print("\n[5] 真实扫描 + 注入")

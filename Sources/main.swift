@@ -141,7 +141,10 @@ struct MainView: View {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 190, ideal: 205, max: 280)
         } detail: {
-            ServiceListPane()
+            switch store.section {
+            case .events: EventsPane()
+            case .services: ServiceListPane()
+            }
         }
         .inspector(isPresented: $showInspector) {
             DetailPane()

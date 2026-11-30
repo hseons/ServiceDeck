@@ -32,6 +32,19 @@ extension ServiceState {
     }
 }
 
+extension EventKind {
+    /// 事件类型配色。详情卡片的时间线、全局事件列表共用一套，
+    /// 否则同一个「重启」在两处显示成两种颜色。
+    var tint: Color {
+        switch self {
+        case .error, .exit: return Palette.danger
+        case .restart:      return Palette.warning
+        case .start:        return Palette.running
+        case .stop:         return Color.secondary.opacity(0.7)
+        }
+    }
+}
+
 // MARK: - 按钮
 
 /// 胶囊按钮。`solid == false` 时是「淡底 + 同色字」，这是默认形态：
